@@ -1,0 +1,2116 @@
+# -*- coding: utf-8 -*-
+"""Am-Kh Codex Switcher (Community Edition) — provider + proxy switcher for Codex Desktop & Terminal."""
+import base64
+import ctypes
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import tomllib
+import urllib.error
+import urllib.request
+import uuid
+import zipfile
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse
+
+APP_NAME = "Am-Kh Codex Switcher"
+APP_VERSION = "1.0.0"
+BASE_DIR = Path(__file__).resolve().parent
+HOME = Path.home()
+DATA_DIR = Path(os.environ.get("AMKH_DATA_DIR") or (HOME / ".amkh-switcher"))
+CODEX_HOME = Path(os.environ.get("AMKH_CODEX_HOME") or (HOME / ".codex"))
+os.environ["CODEX_HOME"] = str(CODEX_HOME)
+CONFIG_TOML = CODEX_HOME / "config.toml"
+PROVIDERS_FILE = DATA_DIR / "providers.json"
+STATE_FILE = DATA_DIR / "state.json"
+UI_FILE = BASE_DIR / "ui.html"
+ICON_FILE = BASE_DIR / "app.ico"
+
+ABDO_ENGINE_DIR = BASE_DIR / "engine" / "abdo"
+ABDO_DIR = DATA_DIR / "abdo"
+ABDO_CONFIG = ABDO_DIR / "config.json"
+ABDO_LOG = ABDO_DIR / "proxy.log"
+ABDO_BASE = "http://127.0.0.1:8787/v1"
+ABDO_HOST = "http://127.0.0.1:8787"
+ABDO_HEALTH = ABDO_HOST + "/__chatflowai/health"
+ABDO_MODE_URL = ABDO_HOST + "/__chatflowai/mode"
+ABDO_PROVIDERS_URL = ABDO_HOST + "/__chatflowai/providers"
+ABDO_DASHBOARD_URL = "http://127.0.0.1:8788/"
+ABDO_DASHBOARD_HEALTH = "http://127.0.0.1:8788/__dashboard/health"
+
+EXO_DIR = HOME / "ExoProxy"
+EXO_CONFIG = EXO_DIR / "proxy_config.json"
+EXO_INSTALL = Path(os.environ.get("LOCALAPPDATA", str(HOME / "AppData" / "Local"))) / "ExoSwitch"
+EXO_EXE = EXO_INSTALL / "exo-switch.exe"
+EXO_BASE_HOST = "http://127.0.0.1:8791"
+EXO_HEALTH = EXO_BASE_HOST + "/_api/health"
+EXO_STATE_URL = EXO_BASE_HOST + "/_api/state"
+EXO_SETTINGS_URL = EXO_BASE_HOST + "/_api/settings"
+EXO_TOGGLE_URL = EXO_BASE_HOST + "/_api/toggle"
+EXO_DEFAULT_PREFIX = EXO_BASE_HOST + "/_api/default/"
+EXO_PROVIDER_URL = EXO_BASE_HOST + "/_api/provider"
+EXO_RELEASE_ZIP = "https://github.com/Exortal/exo-switch/releases/download/v2.0.0/exo-switch-v2.0.0-windows-x64.zip"
+EXO_ZIP_SHA256 = "ab6d8adf44d33e5353054a80d9202a3b2daf583d550a0111ad7e4f9cb6669ba8"
+EXO_EXE_SHA256 = "99fd3b212b06d585482040263b89ff8186b2c0cf9f244ad17a576c8d97742002"
+
+APP_PORT = int(os.environ.get("AMKH_PORT") or "8797")
+HOST = "127.0.0.1"
+LOCAL_API_KEY = "amkh-local-key"
+
+PROXY_META = {
+    "abdo": {
+        "label": "Abdo Proxy", "badge": "A", "port": 8787, "accent": "#f59e0b",
+        "desc": "Node.js • Lightweight & direct • No failover",
+    },
+    "exo": {
+        "label": "Exo Switch", "badge": "EX", "port": 8791, "accent": "#a855f7",
+        "desc": "Rust • Advanced engine • Failover disabled",
+    },
+}
+
+PRESET_PROVIDERS = [
+    {"id": "12zx", "label": "12ZX", "badge": "12", "accent": "#38bdf8",
+     "baseUrl": "https://api.12zx.net/v1", "model": "gpt-6.3-astra",
+     "desc": "12ZX relay — gpt-6.3-astra", "custom": False},
+    {"id": "xingchi", "label": "Xingchi", "badge": "X", "accent": "#a78bfa",
+     "baseUrl": "https://xingchiapi.com/v1", "model": "gpt-6.3-astra",
+     "desc": "Xingchi API — gpt-6.3-astra", "custom": False},
+    {"id": "omniai", "label": "OmniAI", "badge": "O", "accent": "#34d399",
+     "baseUrl": "https://sub.omniai.cc/v1", "model": "gpt-6.3-astra",
+     "desc": "OmniAI Gateway — gpt-6.3-astra", "custom": False},
+    {"id": "chatflowsai", "label": "ChatFlowsAI", "badge": "CF", "accent": "#fbbf24",
+     "baseUrl": "https://ai.chatflowsai.com/v1", "model": "gpt-6.3-astra",
+     "desc": "ChatFlowsAI — gpt-6.3-astra", "custom": False},
+    {"id": "turborouter", "label": "TurboRouter", "badge": "TR", "accent": "#fb7185",
+     "baseUrl": "https://turborouter.us.ci/v1", "model": "gpt-6.3-astra",
+     "desc": "TurboRouter — gpt-6.3-astra", "custom": False},
+    {"id": "custom", "label": "Custom Provider", "badge": "+", "accent": "#f472b6",
+     "baseUrl": "", "model": "gpt-6.3-astra",
+     "desc": "Your own provider — click to add name, URL and API key", "custom": True},
+]
+
+JOB_LOCK = threading.Lock()
+JOBS = {}
+JOBS_LOCK = threading.Lock()
+SERVER_LAST_REQUEST = time.time()
+EDGE_CLOSED = threading.Event()
+INSTALL_LOCK = threading.Lock()
+
+
+# ---------------------------------------------------------------------------
+# generic helpers
+# ---------------------------------------------------------------------------
+def now_local():
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def run_hidden(args, timeout=20, env=None):
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = 0
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    return subprocess.run(
+        args, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=timeout, startupinfo=si, creationflags=flags, env=env,
+    )
+
+
+def atomic_write(path: Path, text: str):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp-" + uuid.uuid4().hex[:8])
+    tmp.write_text(text, encoding="utf-8", newline="")
+    os.replace(tmp, path)
+
+
+def http_json(url, timeout=4):
+    req = urllib.request.Request(url, headers={"Accept": "application/json"}, method="GET")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        raw = r.read().decode("utf-8", "replace")
+        return json.loads(raw)
+
+
+def http_post_json(url, payload=None, timeout=8):
+    headers = {"Accept": "application/json"}
+    if payload is None:
+        data = b""
+    else:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        raw = r.read().decode("utf-8", "replace")
+        return json.loads(raw) if raw.strip() else {}
+
+
+def sha256_file(path: Path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def read_state():
+    try:
+        return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def write_state(state):
+    try:
+        atomic_write(STATE_FILE, json.dumps(state, ensure_ascii=False, indent=2) + "\n")
+    except Exception:
+        pass
+
+
+def normalize_base_url(url):
+    s = str(url or "").strip()
+    if not s:
+        return ""
+    try:
+        u = urlparse(s)
+        if u.scheme not in ("http", "https") or not u.netloc:
+            return ""
+        if any(c.isspace() for c in s):
+            return ""
+        return s.rstrip("/")
+    except Exception:
+        return ""
+
+
+def host_of(url):
+    try:
+        return urlparse(url).netloc or url
+    except Exception:
+        return url
+
+
+# ---------------------------------------------------------------------------
+# provider store (local per-user, no secrets in repo)
+# ---------------------------------------------------------------------------
+def default_providers():
+    out = []
+    for p in PRESET_PROVIDERS:
+        d = dict(p)
+        d["key"] = ""
+        out.append(d)
+    return out
+
+
+def load_providers():
+    if not PROVIDERS_FILE.exists():
+        provs = default_providers()
+        save_providers(provs)
+        return provs
+    try:
+        j = json.loads(PROVIDERS_FILE.read_text(encoding="utf-8-sig"))
+        arr = j.get("providers") if isinstance(j, dict) else None
+        if not isinstance(arr, list):
+            arr = []
+    except Exception:
+        arr = []
+    by_id = {}
+    for p in arr:
+        if isinstance(p, dict) and p.get("id"):
+            by_id[str(p["id"])] = p
+    out = []
+    for preset in PRESET_PROVIDERS:
+        pid = preset["id"]
+        cur = by_id.pop(pid, None)
+        base = dict(preset)
+        if cur:
+            for k in ("label", "baseUrl", "model", "key", "badge", "accent", "desc"):
+                if k in cur and cur[k] is not None:
+                    base[k] = cur[k]
+            if not preset.get("custom"):
+                # preset identity/base url/label are managed by app; keep user key/model only
+                base["label"] = preset["label"]
+                base["baseUrl"] = preset["baseUrl"]
+                base["desc"] = preset["desc"]
+                base["badge"] = preset["badge"]
+                base["accent"] = preset["accent"]
+                base["custom"] = False
+            else:
+                base["custom"] = True
+                base["label"] = str(cur.get("label") or "Custom Provider").strip() or "Custom Provider"
+                base["baseUrl"] = normalize_base_url(cur.get("baseUrl") or "")
+                base["model"] = str(cur.get("model") or "gpt-6.3-astra").strip() or "gpt-6.3-astra"
+        out.append(base)
+    # keep unknown extra custom providers? not supported; ignore
+    save_providers(out)
+    return out
+
+
+def save_providers(provs):
+    clean = []
+    for p in provs:
+        item = {
+            "id": str(p.get("id")),
+            "label": str(p.get("label") or p.get("id")),
+            "badge": str(p.get("badge") or ""),
+            "accent": str(p.get("accent") or "#818cf8"),
+            "baseUrl": normalize_base_url(p.get("baseUrl") or ""),
+            "model": str(p.get("model") or "gpt-6.3-astra").strip() or "gpt-6.3-astra",
+            "desc": str(p.get("desc") or ""),
+            "custom": bool(p.get("custom")),
+            "key": str(p.get("key") or "").strip(),
+        }
+        clean.append(item)
+    atomic_write(PROVIDERS_FILE, json.dumps({"providers": clean}, ensure_ascii=False, indent=2) + "\n")
+    return clean
+
+
+def public_provider(p):
+    custom = bool(p.get("custom"))
+    configured = bool(p.get("key") and p.get("baseUrl"))
+    if custom:
+        desc = ("Custom provider — " + host_of(p.get("baseUrl"))) if configured else "Your own provider — click to add name, URL and API key"
+    else:
+        desc = p.get("desc") or (p.get("label") + " — " + p.get("model", "gpt-6.3-astra"))
+    return {
+        "id": p["id"], "mode": p["id"], "exoId": p["id"], "desktopKey": p["id"],
+        "label": p.get("label") or p["id"], "badge": p.get("badge") or "?",
+        "accent": p.get("accent") or "#818cf8", "desc": desc,
+        "baseUrl": p.get("baseUrl") or "", "host": host_of(p.get("baseUrl") or "") if p.get("baseUrl") else "Add provider URL",
+        "model": p.get("model") or "gpt-6.3-astra",
+        "hasToken": bool(p.get("key")), "hasKey": bool(p.get("key")),
+        "configured": configured, "custom": custom,
+        "abdoUrl": ABDO_BASE, "exoUrl": proxy_url_for("exo", p["id"]),
+    }
+
+
+def provider_by_id(provs, pid):
+    for p in provs:
+        if p.get("id") == pid:
+            return p
+    return None
+
+
+def provider_ready(p):
+    if not p:
+        return False, "Provider not found"
+    if p.get("custom") and not normalize_base_url(p.get("baseUrl") or ""):
+        return False, "Add a Base URL for the custom provider first"
+    if not p.get("key"):
+        return False, f"Add an API key for {p.get('label') or p.get('id')} first"
+    return True, ""
+
+
+def proxy_url_for(proxy, mode):
+    if proxy == "exo":
+        return f"{EXO_BASE_HOST}/p/{mode}/v1"
+    return ABDO_BASE
+
+
+def proxy_label(proxy):
+    return PROXY_META.get(proxy, {}).get("label", proxy)
+
+
+# ---------------------------------------------------------------------------
+# process helpers
+# ---------------------------------------------------------------------------
+def get_processes():
+    ps = (
+        "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
+        "Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'ChatGPT.exe' -or "
+        "$_.Name -eq 'codex.exe' -or $_.Name -eq 'node.exe' -or "
+        "$_.Name -eq 'exo-switch.exe' -or $_.Name -eq 'exo-switch-ui.exe' -or "
+        "$_.Name -eq 'msedge.exe' -or $_.Name -eq 'chrome.exe' -or $_.Name -eq 'brave.exe' } | "
+        "Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress"
+    )
+    try:
+        r = run_hidden(["powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps], timeout=20)
+        raw = (r.stdout or "").strip()
+        if not raw:
+            return []
+        data = json.loads(raw)
+        if isinstance(data, dict):
+            data = [data]
+        return [p for p in data if isinstance(p, dict)]
+    except Exception:
+        return []
+
+
+def main_chatgpt_processes(procs=None):
+    procs = procs if procs is not None else get_processes()
+    out = []
+    for p in procs:
+        if str(p.get("Name") or "").lower() != "chatgpt.exe":
+            continue
+        cmd = str(p.get("CommandLine") or "")
+        if "--type=" in cmd:
+            continue
+        out.append(p)
+    return out
+
+
+def abdo_engine_processes(procs=None):
+    procs = procs if procs is not None else get_processes()
+    out = []
+    engine_key = str(ABDO_ENGINE_DIR).lower()
+    for p in procs:
+        if str(p.get("Name") or "").lower() != "node.exe":
+            continue
+        cmd = str(p.get("CommandLine") or "").lower()
+        if engine_key in cmd and ("server.mjs" in cmd or "dashboard.mjs" in cmd):
+            out.append(p)
+    return out
+
+
+def exo_processes(procs=None):
+    procs = procs if procs is not None else get_processes()
+    return [p for p in procs if str(p.get("Name") or "").lower() in ("exo-switch.exe", "exo-switch-ui.exe")]
+
+
+def cli_processes(procs=None):
+    procs = procs if procs is not None else get_processes()
+    out = []
+    for p in procs:
+        if str(p.get("Name") or "").lower() != "codex.exe":
+            continue
+        cmd = str(p.get("CommandLine") or "")
+        if "app-server" in cmd:
+            continue
+        out.append(p)
+    return out
+
+
+def kill_pids(procs):
+    killed = []
+    for p in procs:
+        pid = p.get("ProcessId")
+        if pid is None:
+            continue
+        try:
+            run_hidden(["taskkill.exe", "/PID", str(pid), "/T", "/F"], timeout=15)
+            killed.append(pid)
+        except Exception:
+            pass
+    return killed
+
+
+def desktop_running_fast():
+    try:
+        r = run_hidden(["tasklist.exe", "/FI", "IMAGENAME eq ChatGPT.exe", "/FO", "CSV", "/NH"], timeout=8)
+        return "chatgpt.exe" in (r.stdout or "").lower()
+    except Exception:
+        return False
+
+
+# ---------------------------------------------------------------------------
+# Node / Abdo engine (bundled)
+# ---------------------------------------------------------------------------
+def find_node():
+    cands = [
+        os.environ.get("AMKH_NODE_EXE") or "",
+        shutil.which("node") or "",
+        shutil.which("node.exe") or "",
+        r"C:\Program Files\nodejs\node.exe",
+        r"C:\Program Files (x86)\nodejs\node.exe",
+        str(Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "nodejs" / "node.exe"),
+    ]
+    for c in cands:
+        if c and Path(c).is_file():
+            return str(c)
+    return None
+
+
+def abdo_health(timeout=2.0):
+    try:
+        h = http_json(ABDO_HEALTH, timeout=timeout)
+        if isinstance(h, dict) and h.get("ok") is True:
+            return h
+    except Exception:
+        pass
+    return None
+
+
+def abdo_dashboard_health(timeout=1.5):
+    try:
+        j = http_json(ABDO_DASHBOARD_HEALTH, timeout=timeout)
+        return bool(j)
+    except Exception:
+        return False
+
+
+def abdo_env():
+    env = os.environ.copy()
+    env["ABDO_PROXY_CONFIG"] = str(ABDO_CONFIG)
+    env["CHATFLOWAI_PROXY_HOST"] = "127.0.0.1"
+    env["CHATFLOWAI_PROXY_PORT"] = "8787"
+    env["CHATFLOWAI_PROXY_LOG"] = str(ABDO_LOG)
+    env["CHATFLOWAI_DASHBOARD_HOST"] = "127.0.0.1"
+    env["CHATFLOWAI_DASHBOARD_PORT"] = "8788"
+    env["CHATFLOWAI_PROXY_URL"] = ABDO_HOST
+    return env
+
+
+def write_abdo_config(provs, mode):
+    modes = []
+    for p in provs:
+        if not p.get("key"):
+            continue
+        modes.append({
+            "name": p["id"],
+            "baseUrl": p["baseUrl"],
+            "bearerToken": p["key"],
+            "model": p.get("model") or "gpt-6.3-astra",
+        })
+    if not modes:
+        raise RuntimeError("Add an API key for at least one provider first")
+    if not any(m["name"] == mode for m in modes):
+        raise RuntimeError("The selected provider has no API key")
+    cfg = {
+        "defaultMode": mode,
+        "model": "gpt-6.3-astra",
+        "blockedModels": ["gpt-6-luna"],
+        "modes": modes,
+    }
+    atomic_write(ABDO_CONFIG, json.dumps(cfg, ensure_ascii=False, indent=2) + "\n")
+    return cfg
+
+
+def start_abdo(provs, mode):
+    if abdo_health():
+        return False
+    node = find_node()
+    if not node:
+        raise RuntimeError("Abdo Proxy requires Node.js — install Node.js LTS and retry (or use Exo Switch)")
+    server = ABDO_ENGINE_DIR / "server.mjs"
+    if not server.exists():
+        raise RuntimeError("Bundled Abdo Proxy engine file is missing")
+    write_abdo_config(provs, mode)
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = 0
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+    subprocess.Popen([node, str(server)], cwd=str(ABDO_ENGINE_DIR), env=abdo_env(),
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                     startupinfo=si, creationflags=flags, close_fds=True)
+    deadline = time.time() + 18
+    while time.time() < deadline:
+        if abdo_health(timeout=1.2):
+            time.sleep(0.4)
+            return True
+        time.sleep(0.35)
+    raise RuntimeError("Abdo Proxy did not start in time")
+
+
+def close_proxy_app_windows(port_token):
+    closed = []
+    try:
+        for bp in get_processes():
+            if str(bp.get("Name") or "").lower() not in ("msedge.exe", "chrome.exe", "brave.exe"):
+                continue
+            cmd = str(bp.get("CommandLine") or "")
+            if "--app=" not in cmd or port_token not in cmd:
+                continue
+            pid = bp.get("ProcessId")
+            if pid is None:
+                continue
+            try:
+                run_hidden(["taskkill.exe", "/PID", str(pid), "/T", "/F"], timeout=10)
+                closed.append(pid)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return closed
+
+
+def stop_abdo():
+    procs = get_processes()
+    targets = abdo_engine_processes(procs)
+    if not targets:
+        if abdo_health(timeout=1.0):
+            raise RuntimeError("Port 8787 is used by another process (stop any old Abdo Proxy instance)")
+        return {"wasRunning": False, "killed": []}
+    killed = kill_pids(targets)
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        if not abdo_health(timeout=1.0):
+            break
+        time.sleep(0.3)
+    if abdo_health(timeout=1.0):
+        raise RuntimeError("Could not stop Abdo Proxy")
+    time.sleep(0.4)
+    return {"wasRunning": True, "killed": killed}
+
+
+def ensure_abdo_dashboard():
+    if abdo_dashboard_health():
+        return False
+    node = find_node()
+    if not node:
+        return False
+    dash = ABDO_ENGINE_DIR / "dashboard.mjs"
+    if not dash.exists():
+        return False
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = 0
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+    subprocess.Popen([node, str(dash)], cwd=str(ABDO_ENGINE_DIR), env=abdo_env(),
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                     startupinfo=si, creationflags=flags, close_fds=True)
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        if abdo_dashboard_health(timeout=1.0):
+            return True
+        time.sleep(0.35)
+    return abdo_dashboard_health(timeout=1.0)
+
+
+def abdo_upsert_provider(p):
+    payload = {
+        "name": p["id"],
+        "baseUrl": p["baseUrl"],
+        "bearerToken": p["key"],
+        "model": p.get("model") or "gpt-6.3-astra",
+    }
+    return http_post_json(ABDO_PROVIDERS_URL, payload, timeout=8)
+
+
+def ensure_abdo_mode(provs, mode):
+    p = provider_by_id(provs, mode)
+    ok, err = provider_ready(p)
+    if not ok:
+        raise RuntimeError(err)
+    running_before = abdo_health() is not None
+    started = False
+    if running_before:
+        try:
+            abdo_upsert_provider(p)
+        except Exception:
+            pass
+    else:
+        started = start_abdo(provs, mode)
+    resp = http_post_json(ABDO_MODE_URL, {"name": mode}, timeout=10)
+    if not isinstance(resp, dict) or resp.get("ok") is not True or resp.get("mode") != mode:
+        raise RuntimeError(f"Abdo Proxy refused mode change: {resp}")
+    time.sleep(0.3)
+    h2 = abdo_health()
+    if not h2 or h2.get("mode") != mode:
+        raise RuntimeError("Abdo Proxy mode was not confirmed")
+    procs = get_processes()
+    servers = [x for x in abdo_engine_processes(procs)
+               if "server.mjs" in str(x.get("CommandLine") or "").lower()]
+    if len(servers) != 1:
+        raise RuntimeError(f"Unexpected Abdo Proxy process count: {len(servers)}")
+    note = ("Started Abdo Proxy and set mode " + mode if started
+            else "Switched on the running Abdo Proxy instance without starting a new one")
+    return {
+        "running": True, "mode": mode, "upstream": h2.get("upstream"),
+        "serverProcesses": len(servers), "note": note,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Exo Switch engine (open-source, auto-download if missing)
+# ---------------------------------------------------------------------------
+def exo_health(timeout=2.0):
+    try:
+        h = http_json(EXO_HEALTH, timeout=timeout)
+        if isinstance(h, dict) and h.get("ok") is True and h.get("app") == "exo-switch":
+            return h
+    except Exception:
+        pass
+    return None
+
+
+def exo_state(timeout=2.5):
+    try:
+        st = http_json(EXO_STATE_URL, timeout=timeout)
+        if isinstance(st, dict):
+            return st
+    except Exception:
+        pass
+    return None
+
+
+def ensure_exo_installed():
+    with INSTALL_LOCK:
+        if EXO_EXE.exists():
+            try:
+                if sha256_file(EXO_EXE).lower() == EXO_EXE_SHA256:
+                    return EXO_EXE
+            except Exception:
+                pass
+        EXO_INSTALL.mkdir(parents=True, exist_ok=True)
+        cache = DATA_DIR / "cache"
+        cache.mkdir(parents=True, exist_ok=True)
+        zip_path = cache / "exo-switch-v2.0.0.zip"
+        if not zip_path.exists() or sha256_file(zip_path).lower() != EXO_ZIP_SHA256:
+            req = urllib.request.Request(EXO_RELEASE_ZIP, headers={"User-Agent": "Am-Kh-Codex-Switcher"})
+            with urllib.request.urlopen(req, timeout=180) as r, open(zip_path, "wb") as f:
+                shutil.copyfileobj(r, f)
+        if sha256_file(zip_path).lower() != EXO_ZIP_SHA256:
+            raise RuntimeError("Downloaded Exo Switch archive failed SHA-256 verification")
+        with zipfile.ZipFile(zip_path) as z:
+            with z.open("exo-switch.exe") as src, open(EXO_EXE, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            try:
+                with z.open("assets/icon.ico") as src, open(EXO_INSTALL / "icon.ico", "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+            except Exception:
+                pass
+        if sha256_file(EXO_EXE).lower() != EXO_EXE_SHA256:
+            EXO_EXE.unlink(missing_ok=True)
+            raise RuntimeError("exo-switch.exe failed SHA-256 verification")
+        return EXO_EXE
+
+
+def load_exo_config():
+    if not EXO_CONFIG.exists():
+        return {}
+    try:
+        return json.loads(EXO_CONFIG.read_text(encoding="utf-8-sig"))
+    except Exception:
+        return {}
+
+
+def prepare_exo_config(provs, mode):
+    cfg = load_exo_config()
+    if not isinstance(cfg, dict):
+        cfg = {}
+    providers = cfg.get("providers")
+    if not isinstance(providers, dict):
+        providers = {}
+    cfg["providers"] = providers
+    cfg["initialized"] = True
+    cfg["onboarding_seen"] = True
+    cfg["auto_failover"] = False
+    cfg["strict_model_failover"] = True
+    cfg["failover_queue"] = []
+    cfg["turn_limit_max"] = 0
+    cfg["turn_limit_keep_recent"] = 0
+    cfg["max_retries"] = 10
+    cfg["cooldown_seconds"] = 45
+    cfg["wire_via_proxy"] = True
+    cfg["restart_codex_on_switch"] = False
+    cfg["notify_luna"] = False
+    cfg["exa_overlay"] = False
+    cfg["privacy_filter_enabled"] = False
+    if not cfg.get("update_repo"):
+        cfg["update_repo"] = "Exortal/exo-switch"
+
+    for p in provs:
+        if not p.get("key") or not p.get("baseUrl"):
+            continue
+        pid = p["id"]
+        cur = providers.get(pid) if isinstance(providers.get(pid), dict) else {}
+        cur.update({
+            "name": p.get("label") or pid,
+            "sub": host_of(p["baseUrl"]) + " - Relay",
+            "base_url": p["baseUrl"],
+            "env_key": cur.get("env_key") or (re.sub(r"[^A-Za-z0-9]", "", pid).upper() + "_API_KEY"),
+            "accent": p.get("accent") or "#E86A33",
+            "keys": [p["key"]],
+            "default_model": p.get("model") or "gpt-6.3-astra",
+            "fallback_model": "",
+            "extra_headers": cur.get("extra_headers") or {},
+            "protocol": "responses",
+            "mirror_urls": cur.get("mirror_urls") or [],
+        })
+        providers[pid] = cur
+    for pid, entry in list(providers.items()):
+        if isinstance(entry, dict):
+            entry["fallback_model"] = ""
+    cfg["default_provider"] = mode
+    atomic_write(EXO_CONFIG, json.dumps(cfg, ensure_ascii=False, indent=2) + "\n")
+    return cfg
+
+
+def exo_provider_payload(p):
+    pid = p["id"]
+    return {
+        "id": pid,
+        "name": p.get("label") or pid,
+        "sub": host_of(p["baseUrl"]) + " - Relay",
+        "base_url": p["baseUrl"],
+        "env_key": re.sub(r"[^A-Za-z0-9]", "", pid).upper() + "_API_KEY",
+        "accent": p.get("accent") or "#E86A33",
+        "keys": [p["key"]],
+        "default_model": p.get("model") or "gpt-6.3-astra",
+        "fallback_model": "",
+        "extra_headers": {},
+        "protocol": "responses",
+        "mirror_urls": [],
+    }
+
+
+def exo_upsert_provider(p):
+    return http_post_json(EXO_PROVIDER_URL, exo_provider_payload(p), timeout=10)
+
+
+def exo_provider_entry(state, mode):
+    for p in (state or {}).get("providers", []) or []:
+        if p.get("id") == mode:
+            return p
+    return None
+
+
+def start_exo():
+    if exo_health():
+        return False
+    exe = ensure_exo_installed()
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = 0
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    subprocess.Popen([str(exe), "--headless"], cwd=str(exe.parent),
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                     startupinfo=si, creationflags=flags, close_fds=True)
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        if exo_health(timeout=1.2):
+            time.sleep(0.5)
+            return True
+        time.sleep(0.4)
+    raise RuntimeError("Exo Switch did not start in time")
+
+
+def stop_exo():
+    procs = get_processes()
+    targets = exo_processes(procs)
+    if not targets:
+        if exo_health(timeout=1.0):
+            raise RuntimeError("Exo Switch is running but its process was not found")
+        return {"wasRunning": False, "killed": []}
+    killed = kill_pids(targets)
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        if not exo_health(timeout=1.0):
+            break
+        time.sleep(0.3)
+    if exo_health(timeout=1.0):
+        kill_pids(exo_processes())
+        time.sleep(1.0)
+    if exo_health(timeout=1.0):
+        raise RuntimeError("Could not stop Exo Switch")
+    time.sleep(0.4)
+    return {"wasRunning": True, "killed": killed}
+
+
+def ensure_exo_mode(provs, mode):
+    p = provider_by_id(provs, mode)
+    ok, err = provider_ready(p)
+    if not ok:
+        raise RuntimeError(err)
+    running = exo_health() is not None
+    if running:
+        st = exo_state()
+        prov = exo_provider_entry(st, mode)
+        if not prov or int(prov.get("key_count") or 0) < 1:
+            stop_exo()
+            running = False
+    started = False
+    if not running:
+        prepare_exo_config(provs, mode)
+        started = start_exo()
+    else:
+        try:
+            exo_upsert_provider(p)
+        except Exception:
+            pass
+    http_post_json(EXO_SETTINGS_URL, {
+        "auto_failover": False, "strict_model_failover": True, "failover_queue": [],
+        "turn_limit_max": 0, "turn_limit_keep_recent": 0, "max_retries": 10,
+        "cooldown_seconds": 45, "wire_via_proxy": True, "restart_codex_on_switch": False,
+        "notify_luna": False, "exa_overlay": False, "privacy_filter_enabled": False,
+    }, timeout=8)
+    http_post_json(EXO_TOGGLE_URL, {"enabled": True}, timeout=8)
+    resp = http_post_json(EXO_DEFAULT_PREFIX + mode, None, timeout=8)
+    if not isinstance(resp, dict) or resp.get("ok") is not True or resp.get("default_provider") != mode:
+        raise RuntimeError(f"Exo Switch refused provider selection {mode}: {resp}")
+    time.sleep(0.35)
+    st = exo_state()
+    if not st:
+        raise RuntimeError("Could not read Exo Switch state")
+    settings = st.get("settings") or {}
+    if st.get("default_provider") != mode:
+        raise RuntimeError("Exo Switch provider was not confirmed")
+    if settings.get("auto_failover") is not False:
+        raise RuntimeError("Warning: failover is still enabled in Exo Switch")
+    if settings.get("failover_queue"):
+        raise RuntimeError("Warning: failover queue is not empty")
+    if st.get("enabled") is not True:
+        raise RuntimeError("Exo Switch is not enabled")
+    prov = exo_provider_entry(st, mode)
+    if not prov or int(prov.get("key_count") or 0) < 1:
+        raise RuntimeError("Exo Switch has no API key for the selected provider")
+    if str(prov.get("fallback_model") or "").strip():
+        raise RuntimeError("Warning: fallback model is still configured")
+    exos = [x for x in exo_processes() if str(x.get("Name") or "").lower() == "exo-switch.exe"]
+    if len(exos) != 1:
+        raise RuntimeError(f"Unexpected Exo Switch process count: {len(exos)}")
+    note = ("Started Exo Switch and set mode " + mode + " (no failover)" if started
+            else "Switched on the running Exo Switch instance without starting a new one")
+    return {
+        "running": True, "mode": mode, "upstream": prov.get("base_url"),
+        "version": st.get("version"), "autoFailover": settings.get("auto_failover"),
+        "failoverQueue": settings.get("failover_queue"), "serverProcesses": len(exos), "note": note,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Codex detection & wiring (Desktop + Terminal CLI)
+# ---------------------------------------------------------------------------
+_DETECT_CACHE = {"t": 0.0, "desktop": None, "cli": None}
+
+
+def _appx_install_location():
+    try:
+        ps = ("$p = Get-AppxPackage -Name 'OpenAI.Codex' -ErrorAction SilentlyContinue | Sort-Object Version -Descending | Select-Object -First 1; "
+              "if (-not $p) { $p = Get-AppxPackage -Name '*Codex*' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'Runtime' } | Sort-Object Version -Descending | Select-Object -First 1 }; "
+              "if ($p) { $p.InstallLocation }")
+        r = run_hidden(["powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps], timeout=12)
+        out = (r.stdout or "").strip()
+        if out and Path(out).is_dir():
+            return Path(out)
+    except Exception:
+        pass
+    return None
+
+
+def detect_desktop(use_cache=True):
+    now = time.time()
+    if use_cache and _DETECT_CACHE["desktop"] is not None and now - _DETECT_CACHE["t"] < 12:
+        p = _DETECT_CACHE["desktop"]
+        if p and Path(p).is_file():
+            return Path(p)
+    override = os.environ.get("AMKH_DESKTOP_EXE") or ""
+    if override and Path(override).is_file():
+        _DETECT_CACHE.update({"t": now, "desktop": override})
+        return Path(override)
+    cands = []
+    appx = _appx_install_location()
+    if appx:
+        for rel in (Path("app") / "ChatGPT.exe", Path("app") / "Codex.exe", Path("ChatGPT.exe")):
+            p = appx / rel
+            if p.is_file():
+                cands.append(p)
+    for c in [
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Codex" / "ChatGPT.exe",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Codex" / "Codex.exe",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "OpenAI" / "Codex" / "ChatGPT.exe",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Codex" / "ChatGPT.exe",
+        Path(r"C:\Program Files\Codex\ChatGPT.exe"),
+    ]:
+        if c.is_file():
+            cands.append(c)
+    res = cands[0] if cands else None
+    _DETECT_CACHE.update({"t": now, "desktop": str(res) if res else ""})
+    return res
+
+
+def detect_cli(use_cache=True):
+    now = time.time()
+    if use_cache and _DETECT_CACHE["cli"] is not None and now - _DETECT_CACHE["t"] < 12:
+        p = _DETECT_CACHE["cli"]
+        if p and Path(p).is_file():
+            return Path(p)
+    override = os.environ.get("AMKH_CLI_EXE") or ""
+    if override and Path(override).is_file():
+        _DETECT_CACHE.update({"t": now, "cli": override})
+        return Path(override)
+    res = None
+    for name in ("codex.cmd", "codex.exe", "codex"):
+        w = shutil.which(name)
+        if w and Path(w).is_file():
+            res = Path(w)
+            break
+    if not res:
+        npm = Path(os.environ.get("APPDATA", "")) / "npm" / "codex.cmd"
+        if npm.is_file():
+            res = npm
+    if not res:
+        appx = _appx_install_location()
+        if appx:
+            p = appx / "app" / "resources" / "codex.exe"
+            if p.is_file():
+                res = p
+    if not res:
+        for c in [
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "codex" / "codex.exe",
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Codex" / "codex.exe",
+        ]:
+            if c.is_file():
+                res = c
+                break
+    _DETECT_CACHE.update({"t": now, "cli": str(res) if res else ""})
+    return res
+
+
+def user_env_get(name):
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as k:
+            try:
+                v, _ = winreg.QueryValueEx(k, name)
+                return str(v)
+            except FileNotFoundError:
+                return ""
+    except Exception:
+        return os.environ.get(name, "")
+
+
+def user_env_set(name, value):
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_SET_VALUE) as k:
+            winreg.SetValueEx(k, name, 0, winreg.REG_SZ, value)
+        try:
+            ctypes.windll.user32.SendMessageTimeoutW(0xFFFF, 0x001A, 0, "Environment", 0x0002, 3000, None)
+        except Exception:
+            pass
+        return True
+    except Exception:
+        return False
+
+
+def codex_env():
+    env = os.environ.copy()
+    env["CODEX_HOME"] = str(CODEX_HOME)
+    env["OPENAI_API_KEY"] = user_env_get("OPENAI_API_KEY") or LOCAL_API_KEY
+    env["EXO_PROXY_KEY"] = user_env_get("EXO_PROXY_KEY") or "exo-local-key"
+    return env
+
+
+# ---------------------------------------------------------------------------
+# Codex config.toml editing
+# ---------------------------------------------------------------------------
+def load_desktop_config():
+    if not CONFIG_TOML.exists():
+        return {}
+    try:
+        return tomllib.loads(CONFIG_TOML.read_text(encoding="utf-8-sig"))
+    except Exception:
+        return {}
+
+
+def set_root_key(content, key, value_literal):
+    lines = content.splitlines(keepends=True)
+    pat = re.compile(rf'^\s*{re.escape(key)}\s*=')
+    replaced = False
+    for i, line in enumerate(lines):
+        if pat.match(line):
+            lines[i] = f"{key} = {value_literal}\n"
+            replaced = True
+            break
+    if not replaced:
+        # insert before first section header
+        insert_at = len(lines)
+        for i, line in enumerate(lines):
+            if line.strip().startswith("["):
+                insert_at = i
+                break
+        lines.insert(insert_at, f"{key} = {value_literal}\n")
+    return "".join(lines)
+
+
+def set_provider_block(content, key, base_url, label):
+    lines = content.splitlines(keepends=True)
+    header = f"[model_providers.{key}]"
+    start = None
+    for i, line in enumerate(lines):
+        if line.strip() == header:
+            start = i
+            break
+    if start is None:
+        block = (
+            f"[model_providers.{key}]\n"
+            f'name = "{label} (Am-Kh)"\n'
+            f'base_url = "{base_url}"\n'
+            'wire_api = "responses"\n'
+            'env_key = "OPENAI_API_KEY"\n'
+            "supports_websockets = false\n\n"
+        )
+        return content.rstrip("\n") + "\n\n" + block
+    end = len(lines)
+    for j in range(start + 1, len(lines)):
+        if lines[j].strip().startswith("["):
+            end = j
+            break
+    replaced = False
+    ws_found = False
+    env_found = False
+    for j in range(start + 1, end):
+        if re.match(r'^\s*base_url\s*=', lines[j]):
+            lines[j] = f'base_url = "{base_url}"\n'
+            replaced = True
+        elif re.match(r'^\s*supports_websockets\s*=', lines[j]):
+            lines[j] = "supports_websockets = false\n"
+            ws_found = True
+        elif re.match(r'^\s*env_key\s*=', lines[j]):
+            lines[j] = 'env_key = "OPENAI_API_KEY"\n'
+            env_found = True
+    if not replaced:
+        insert_at = start + 1
+        for j in range(start + 1, end):
+            if re.match(r'^\s*name\s*=', lines[j]):
+                insert_at = j + 1
+                break
+        lines.insert(insert_at, f'base_url = "{base_url}"\n')
+        end += 1
+    if not env_found:
+        insert_at = end
+        for j in range(start + 1, end):
+            if re.match(r'^\s*wire_api\s*=', lines[j]):
+                insert_at = j + 1
+                break
+        lines.insert(insert_at, 'env_key = "OPENAI_API_KEY"\n')
+        end += 1
+    if not ws_found:
+        insert_at = end
+        for j in range(start + 1, end):
+            if re.match(r'^\s*wire_api\s*=', lines[j]):
+                insert_at = j + 1
+                break
+        lines.insert(insert_at, "supports_websockets = false\n")
+    return "".join(lines)
+
+
+def build_config_text(provs, proxy, active_mode):
+    if CONFIG_TOML.exists():
+        content = CONFIG_TOML.read_text(encoding="utf-8-sig")
+    else:
+        content = 'model = "gpt-6.3-astra"\nmodel_provider = "' + active_mode + '"\nmodel_reasoning_effort = "high"\npreferred_auth_method = "apikey"\n'
+    active = provider_by_id(provs, active_mode)
+    if not active:
+        active = next((p for p in provs if p.get("key")), provs[0])
+        active_mode = active["id"]
+    content = set_root_key(content, "model_provider", f'"{active_mode}"')
+    content = set_root_key(content, "model", f'"{active.get("model") or "gpt-6.3-astra"}"')
+    if not re.search(r'(?m)^\s*model_reasoning_effort\s*=', content):
+        content = set_root_key(content, "model_reasoning_effort", '"high"')
+    for p in provs:
+        content = set_provider_block(content, p["id"], proxy_url_for(proxy, p["id"]), p.get("label") or p["id"])
+    parsed = tomllib.loads(content)
+    block = (parsed.get("model_providers") or {}).get(active_mode) or {}
+    if str(block.get("base_url") or "").rstrip("/") != proxy_url_for(proxy, active_mode).rstrip("/"):
+        raise RuntimeError("Provider config verification failed in config.toml")
+    return content, active_mode
+
+
+def update_codex_config(provs, proxy, active_mode):
+    content, active_mode = build_config_text(provs, proxy, active_mode)
+    atomic_write(CONFIG_TOML, content)
+    parsed = tomllib.loads(content)
+    return {
+        "activeProvider": parsed.get("model_provider"),
+        "baseUrl": ((parsed.get("model_providers") or {}).get(active_mode) or {}).get("base_url"),
+        "model": parsed.get("model"),
+        "effort": parsed.get("model_reasoning_effort"),
+    }
+
+
+# ---------------------------------------------------------------------------
+# window helpers (proxy dashboards + focus)
+# ---------------------------------------------------------------------------
+def enum_windows():
+    user32 = ctypes.windll.user32
+    out = []
+    try:
+        EnumProc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+        def cb(hwnd, lparam):
+            try:
+                length = user32.GetWindowTextLengthW(hwnd)
+                if length and length > 0:
+                    buf = ctypes.create_unicode_buffer(length + 1)
+                    user32.GetWindowTextW(hwnd, buf, length + 1)
+                    title = buf.value
+                    if title:
+                        pid = ctypes.c_ulong(0)
+                        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                        out.append({
+                            "hwnd": int(hwnd), "pid": int(pid.value), "title": title,
+                            "visible": bool(user32.IsWindowVisible(hwnd)),
+                            "iconic": bool(user32.IsIconic(hwnd)),
+                        })
+            except Exception:
+                pass
+            return True
+
+        user32.EnumWindows(EnumProc(cb), 0)
+    except Exception:
+        pass
+    return out
+
+
+def focus_window(hwnd, pid):
+    try:
+        user32 = ctypes.windll.user32
+        user32.ShowWindowAsync(ctypes.c_void_p(hwnd), 9)
+        user32.BringWindowToTop(ctypes.c_void_p(hwnd))
+        user32.SetForegroundWindow(ctypes.c_void_p(hwnd))
+    except Exception:
+        pass
+    try:
+        ps = f"$ws = New-Object -ComObject WScript.Shell; [void]$ws.AppActivate({int(pid)})"
+        run_hidden(["powershell.exe", "-NoLogo", "-NoProfile", "-Command", ps], timeout=6)
+    except Exception:
+        pass
+
+
+def find_browser():
+    candidates = [
+        Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+        Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
+        Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+        Path(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
+        Path(r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"),
+    ]
+    for c in candidates:
+        if c.exists():
+            return c
+    return None
+
+
+def ensure_proxy_window(proxy, focus_existing=True):
+    if proxy not in PROXY_META:
+        raise RuntimeError("Unknown proxy")
+    if proxy == "exo":
+        url = f"{EXO_BASE_HOST}/_ui"
+        titles = ("exo switch", "exo proxy")
+        port_token = "127.0.0.1:8791"
+        profile = EXO_DIR / "ui-window"
+    else:
+        ensure_abdo_dashboard()
+        url = ABDO_DASHBOARD_URL
+        titles = ("abdo proxy",)
+        port_token = "127.0.0.1:8788"
+        profile = DATA_DIR / "window-profiles" / "abdo"
+
+    def find_proxy_window(wins):
+        cands = [w for w in wins if any(t in w["title"].casefold() for t in titles)]
+        if not cands:
+            return None
+        for w in cands:
+            if w["visible"] and not w["iconic"]:
+                return w
+        for w in cands:
+            if w["visible"]:
+                return w
+        return cands[0]
+
+    wins = enum_windows()
+    w = find_proxy_window(wins)
+    if w:
+        if focus_existing:
+            focus_window(w["hwnd"], w["pid"])
+            return {"action": "focused", "title": w["title"], "pid": w["pid"]}
+        return {"action": "already-open", "title": w["title"], "pid": w["pid"]}
+
+    # fallback: existing browser app window pointing at proxy port
+    for bp in get_processes():
+        if str(bp.get("Name") or "").lower() not in ("msedge.exe", "chrome.exe", "brave.exe"):
+            continue
+        cmd = str(bp.get("CommandLine") or "")
+        if "--type=" in cmd:
+            continue
+        if port_token in cmd:
+            pid_wins = [x for x in wins if x["pid"] == bp.get("ProcessId")]
+            if pid_wins:
+                w = pid_wins[0]
+                if focus_existing:
+                    focus_window(w["hwnd"], w["pid"])
+                return {"action": "focused" if focus_existing else "already-open", "title": w["title"], "pid": w["pid"]}
+
+    browser = find_browser()
+    if not browser:
+        raise RuntimeError("Could not find Edge/Chrome to open the proxy window")
+    try:
+        profile.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        pass
+    args = [
+        str(browser), f"--app={url}", f"--user-data-dir={profile}",
+        "--no-first-run", "--no-default-browser-check", "--window-size=1180,780", "--new-window",
+    ]
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = 0
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         stdin=subprocess.DEVNULL, startupinfo=si, creationflags=flags)
+    except Exception:
+        os.startfile(url)
+    deadline = time.time() + 9
+    while time.time() < deadline:
+        time.sleep(0.5)
+        wins = enum_windows()
+        w = find_proxy_window(wins)
+        if not w:
+            for bp in get_processes():
+                if str(bp.get("Name") or "").lower() not in ("msedge.exe", "chrome.exe", "brave.exe"):
+                    continue
+                cmd = str(bp.get("CommandLine") or "")
+                if port_token in cmd or str(profile).lower() in cmd.lower():
+                    pw = [x for x in wins if x["pid"] == bp.get("ProcessId")]
+                    if pw:
+                        w = pw[0]
+                        break
+        if w:
+            if focus_existing:
+                focus_window(w["hwnd"], w["pid"])
+            return {"action": "opened", "title": w["title"], "pid": w["pid"]}
+    return {"action": "launched", "title": "", "pid": None}
+
+
+# ---------------------------------------------------------------------------
+# target launch (Desktop / Terminal)
+# ---------------------------------------------------------------------------
+def close_desktop():
+    mains = main_chatgpt_processes()
+    if not mains:
+        return {"wasRunning": False, "killed": []}
+    killed = kill_pids(mains)
+    deadline = time.time() + 12
+    while time.time() < deadline:
+        if not main_chatgpt_processes():
+            break
+        time.sleep(0.4)
+    if main_chatgpt_processes():
+        raise RuntimeError("Could not close Codex Desktop completely")
+    time.sleep(0.8)
+    return {"wasRunning": True, "killed": killed}
+
+
+def launch_desktop():
+    exe = detect_desktop()
+    if not exe:
+        raise RuntimeError("Codex Desktop was not found — click Wire Codex or install Codex Desktop first")
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = 1
+    try:
+        subprocess.Popen([str(exe)], cwd=str(exe.parent), env=codex_env(),
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                         startupinfo=si)
+    except Exception:
+        os.startfile(str(exe))
+    return str(exe)
+
+
+def launch_terminal():
+    cli = detect_cli()
+    if not cli:
+        raise RuntimeError("Codex CLI was not found — install Codex CLI or click Wire Codex first")
+    ps_cmd = f"& '{str(cli)}'"
+    wt = shutil.which("wt.exe") or str(Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WindowsApps" / "wt.exe")
+    try:
+        if wt and Path(wt).exists():
+            subprocess.Popen([wt, "-d", str(HOME), "powershell.exe", "-NoExit", "-Command", ps_cmd],
+                             env=codex_env(), close_fds=True)
+        else:
+            subprocess.Popen(["powershell.exe", "-NoExit", "-Command", ps_cmd], cwd=str(HOME),
+                             env=codex_env(), creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+    except Exception as e:
+        raise RuntimeError(f"Could not open Codex Terminal: {e}")
+    return str(cli)
+
+
+def wire_codex(targets=None):
+    provs = load_providers()
+    desktop = detect_desktop()
+    cli = detect_cli()
+    if not desktop and not cli:
+        raise RuntimeError("Codex Desktop or Codex CLI was not found on this machine. Install Codex first, then retry.")
+    state = read_state()
+    last = state.get("lastSwitch") or {}
+    proxy = last.get("proxy") or "abdo"
+    if proxy not in PROXY_META:
+        proxy = "abdo"
+    dcfg = load_desktop_config()
+    cur_mode = dcfg.get("model_provider")
+    if not cur_mode or not provider_by_id(provs, cur_mode):
+        cur_mode = next((p["id"] for p in provs if p.get("key")), provs[0]["id"])
+    content, active_mode = build_config_text(provs, proxy, cur_mode)
+    atomic_write(CONFIG_TOML, content)
+    env_set = False
+    if not user_env_get("OPENAI_API_KEY"):
+        env_set = user_env_set("OPENAI_API_KEY", LOCAL_API_KEY) or env_set
+    if not user_env_get("EXO_PROXY_KEY"):
+        env_set = user_env_set("EXO_PROXY_KEY", "exo-local-key") or env_set
+    os.environ["OPENAI_API_KEY"] = user_env_get("OPENAI_API_KEY") or LOCAL_API_KEY
+    os.environ["EXO_PROXY_KEY"] = user_env_get("EXO_PROXY_KEY") or "exo-local-key"
+    return {
+        "ok": True,
+        "desktop": {"installed": bool(desktop), "path": str(desktop) if desktop else ""},
+        "cli": {"installed": bool(cli), "path": str(cli) if cli else ""},
+        "configPath": str(CONFIG_TOML),
+        "activeProvider": active_mode,
+        "proxy": proxy,
+        "envSet": env_set,
+        "message": "Codex wired successfully — configuration is ready",
+    }
+
+
+# ---------------------------------------------------------------------------
+# status
+# ---------------------------------------------------------------------------
+def infer_active_proxy():
+    dcfg = load_desktop_config()
+    active = dcfg.get("model_provider")
+    block = (dcfg.get("model_providers") or {}).get(active) or {}
+    base = str(block.get("base_url") or "")
+    if base.startswith(EXO_BASE_HOST):
+        return "exo", active, base
+    return "abdo", active, base
+
+
+def get_status():
+    provs = load_providers()
+    desktop_exe = detect_desktop()
+    cli_exe = detect_cli()
+    node = find_node()
+    dcfg = load_desktop_config()
+    active_mode, desktop_active, active_base = infer_active_proxy()
+    proxy_active = "exo" if active_base.startswith(EXO_BASE_HOST) else "abdo"
+    desktop_provider = provider_by_id(provs, desktop_active)
+
+    abdo_h = abdo_health()
+    exo_h = exo_health()
+    exo_st = exo_state() if exo_h else None
+    exo_cfg = load_exo_config()
+    abdo_running = abdo_h is not None
+    exo_running = exo_h is not None
+    abdo_mode = abdo_h.get("mode") if abdo_running else (json.loads(ABDO_CONFIG.read_text(encoding="utf-8")).get("defaultMode") if ABDO_CONFIG.exists() else None)
+    if abdo_mode not in {p["id"] for p in provs}:
+        abdo_mode = abdo_mode or None
+    exo_settings = (exo_st or {}).get("settings") or {}
+    exo_mode = (exo_st.get("default_provider") if exo_st else None) or exo_cfg.get("default_provider")
+    if exo_mode not in {p["id"] for p in provs}:
+        exo_mode = exo_mode or None
+    exo_auto_failover = exo_settings.get("auto_failover", exo_cfg.get("auto_failover"))
+    exo_queue = exo_settings.get("failover_queue", exo_cfg.get("failover_queue") or [])
+
+    proxy_mode = abdo_mode if proxy_active == "abdo" else exo_mode
+    expected_base = proxy_url_for(proxy_active, desktop_provider["id"]) if desktop_provider else ""
+    base_matches = bool(active_base) and active_base.rstrip("/") == expected_base.rstrip("/")
+    active_block = (dcfg.get("model_providers") or {}).get(desktop_active) or {}
+    env_matches = str(active_block.get("env_key") or "") == "OPENAI_API_KEY"
+    mode_matches = bool(desktop_provider and desktop_provider["id"] == proxy_mode)
+    synced = bool(mode_matches and base_matches and env_matches)
+    if proxy_active == "exo" and exo_running and exo_auto_failover is not False:
+        synced = False
+
+    state = read_state()
+    target = state.get("selectedTarget") or ("desktop" if desktop_exe else "terminal")
+    if target not in ("desktop", "terminal"):
+        target = "desktop"
+    procs = None
+    desktop_running = desktop_running_fast()
+    cli_running = False
+    try:
+        procs = get_processes()
+        cli_running = len(cli_processes(procs)) > 0
+    except Exception:
+        pass
+
+    pub = []
+    for p in provs:
+        pp = public_provider(p)
+        pp["activeAbdo"] = (p["id"] == abdo_mode)
+        pp["activeExo"] = (p["id"] == exo_mode)
+        pp["activeDesktop"] = (p["id"] == desktop_active)
+        pp["isActive"] = bool(
+            desktop_provider and desktop_provider["id"] == p["id"]
+            and p["id"] == proxy_mode and base_matches
+        )
+        pub.append(pp)
+
+    return {
+        "ok": True,
+        "time": now_local(),
+        "app": {"name": APP_NAME, "version": APP_VERSION},
+        "desktop": {
+            "running": desktop_running,
+            "activeProvider": desktop_active,
+            "activeMode": desktop_active,
+            "baseUrl": active_base,
+            "model": dcfg.get("model"),
+            "effort": dcfg.get("model_reasoning_effort"),
+        },
+        "proxy": {
+            "active": proxy_active,
+            "activeLabel": proxy_label(proxy_active),
+            "meta": PROXY_META,
+            "abdo": {
+                "running": abdo_running, "mode": abdo_mode,
+                "upstream": abdo_h.get("upstream") if abdo_running else None,
+                "nodeAvailable": bool(node), "dashboardRunning": abdo_dashboard_health(),
+            },
+            "exo": {
+                "running": exo_running, "mode": exo_mode,
+                "version": exo_h.get("version") if exo_running else None,
+                "upstream": (exo_provider_entry(exo_st, exo_mode) or {}).get("base_url") if exo_running and exo_st else None,
+                "enabled": (exo_st or {}).get("enabled"),
+                "autoFailover": exo_auto_failover,
+                "failoverQueue": exo_queue,
+                "installed": EXO_EXE.exists(),
+            },
+        },
+        "target": {
+            "selected": target,
+            "desktop": {
+                "installed": bool(desktop_exe), "path": str(desktop_exe) if desktop_exe else "",
+                "running": desktop_running,
+            },
+            "terminal": {
+                "installed": bool(cli_exe), "path": str(cli_exe) if cli_exe else "",
+                "running": cli_running,
+            },
+        },
+        "synced": synced,
+        "envMatches": env_matches,
+        "providers": pub,
+        "configPath": str(CONFIG_TOML),
+        "shortcutExists": True,
+        "lastSwitch": state.get("lastSwitch"),
+    }
+
+
+def get_providers_full():
+    provs = load_providers()
+    return {
+        "ok": True,
+        "providers": provs,
+        "targets": {
+            "desktop": {"installed": bool(detect_desktop()), "path": str(detect_desktop() or "")},
+            "terminal": {"installed": bool(detect_cli()), "path": str(detect_cli() or "")},
+        },
+        "configPath": str(CONFIG_TOML),
+        "envReady": bool(user_env_get("OPENAI_API_KEY")),
+    }
+
+
+def save_providers_from_api(items):
+    provs = load_providers()
+    by_id = {p["id"]: p for p in provs}
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        pid = str(item.get("id") or "").strip()
+        if pid not in by_id:
+            continue
+        p = by_id[pid]
+        if "key" in item and item["key"] is not None:
+            p["key"] = str(item["key"]).strip()
+        if p.get("custom"):
+            if "label" in item:
+                p["label"] = str(item["label"] or "").strip() or "Custom Provider"
+            if "baseUrl" in item:
+                raw = str(item["baseUrl"] or "").strip()
+                if raw and not normalize_base_url(raw):
+                    raise RuntimeError("Invalid Base URL — use a URL starting with http:// or https://")
+                p["baseUrl"] = normalize_base_url(raw)
+            if "model" in item:
+                p["model"] = str(item["model"] or "").strip() or "gpt-6.3-astra"
+    saved = save_providers(provs)
+    # apply keys/providers to running engines (best effort) unless isolated test mode
+    if os.environ.get("AMKH_ISOLATED") == "1":
+        return {"ok": True, "providers": saved}
+    abdo_running = abdo_health() is not None
+    exo_running = exo_health() is not None
+    if abdo_running:
+        for p in saved:
+            if p.get("key") and p.get("baseUrl"):
+                try:
+                    abdo_upsert_provider(p)
+                except Exception:
+                    pass
+    if exo_running:
+        for p in saved:
+            if p.get("key") and p.get("baseUrl"):
+                try:
+                    exo_upsert_provider(p)
+                except Exception:
+                    pass
+    return {"ok": True, "providers": saved}
+
+
+# ---------------------------------------------------------------------------
+# switch job
+# ---------------------------------------------------------------------------
+class Job:
+    def __init__(self, proxy, mode, label, target):
+        self.id = uuid.uuid4().hex[:10]
+        self.proxy = proxy
+        self.mode = mode
+        self.label = label
+        self.target = target
+        self.totalSteps = 8
+        self.status = "running"
+        self.startedAt = time.time()
+        self.finishedAt = None
+        self.steps = []
+        self.message = ""
+        self.error = None
+        self.result = None
+        self.lock = threading.Lock()
+
+    def add_step(self, key, title, state="running", detail=""):
+        with self.lock:
+            self.steps.append({"key": key, "title": title, "state": state, "detail": detail, "at": time.time()})
+
+    def update_step(self, key, state, detail=""):
+        with self.lock:
+            for s in reversed(self.steps):
+                if s["key"] == key:
+                    s["state"] = state
+                    s["detail"] = detail
+                    s["at"] = time.time()
+                    return
+
+    def finish(self, status, error=None, result=None):
+        with self.lock:
+            self.status = status
+            self.error = error
+            self.result = result
+            self.finishedAt = time.time()
+            self.message = "Switch completed successfully" if status == "done" else "Switch could not be completed"
+
+    def to_dict(self):
+        with self.lock:
+            return {
+                "id": self.id, "proxy": self.proxy, "mode": self.mode, "label": self.label,
+                "target": self.target, "totalSteps": self.totalSteps, "status": self.status,
+                "startedAt": self.startedAt, "finishedAt": self.finishedAt,
+                "steps": [dict(s) for s in self.steps],
+                "message": self.message, "error": self.error, "result": self.result,
+            }
+
+
+def verify_after_launch(proxy, mode, target, timeout=35):
+    deadline = time.time() + timeout
+    last = {}
+    while time.time() < deadline:
+        procs = get_processes()
+        mains = main_chatgpt_processes(procs)
+        clis = cli_processes(procs)
+        if proxy == "abdo":
+            h = abdo_health(timeout=1.2)
+            other_down = exo_health(timeout=0.8) is None
+            ready = bool(h and h.get("mode") == mode and other_down)
+        else:
+            h = exo_health(timeout=1.2)
+            st = exo_state(timeout=1.8) if h else None
+            settings = (st or {}).get("settings") or {}
+            prov = exo_provider_entry(st, mode)
+            other_down = abdo_health(timeout=0.8) is None
+            exos = [x for x in exo_processes(procs) if str(x.get("Name") or "").lower() == "exo-switch.exe"]
+            ready = bool(
+                h and st and st.get("default_provider") == mode and st.get("enabled") is True
+                and settings.get("auto_failover") is False and not settings.get("failover_queue")
+                and prov and int(prov.get("key_count") or 0) >= 1
+                and not str(prov.get("fallback_model") or "").strip()
+                and len(exos) == 1 and other_down
+            )
+        target_ok = bool(mains) if target == "desktop" else (len(clis) > 0)
+        last = {"proxy": proxy, "mode": mode, "target": target, "ready": ready, "desktop": bool(mains), "cli": len(clis)}
+        if ready and target_ok:
+            dcfg = load_desktop_config()
+            block = (dcfg.get("model_providers") or {}).get(dcfg.get("model_provider")) or {}
+            base_ok = str(block.get("base_url") or "").rstrip("/") == proxy_url_for(proxy, mode).rstrip("/")
+            env_ok = str(block.get("env_key") or "") == "OPENAI_API_KEY"
+            if not base_ok or not env_ok:
+                last["base_ok"] = base_ok
+                last["env_ok"] = env_ok
+                time.sleep(1.0)
+                continue
+            res = {
+                "proxy": proxy, "proxyLabel": proxy_label(proxy), "proxyMode": mode,
+                "target": target, "targetLabel": "Codex Desktop" if target == "desktop" else "Codex Terminal",
+                "desktopBaseUrl": block.get("base_url"),
+                "desktopPid": mains[0].get("ProcessId") if mains else None,
+                "otherProxyStopped": True,
+            }
+            if target == "terminal":
+                res["cliProcesses"] = len(clis)
+            if proxy == "abdo":
+                res.update({"abdoMode": mode, "abdoUpstream": h.get("upstream") if h else None})
+            else:
+                res.update({
+                    "exoUpstream": (exo_provider_entry(st, mode) or {}).get("base_url"),
+                    "autoFailover": settings.get("auto_failover"),
+                    "failoverQueue": settings.get("failover_queue") or [],
+                    "fallbackModel": (exo_provider_entry(st, mode) or {}).get("fallback_model") or "",
+                })
+            return res
+        time.sleep(1.0)
+    raise RuntimeError("Launch verification timed out: " + str(last))
+
+
+def perform_switch(job: Job, proxy: str, mode: str, target: str):
+    try:
+        # 1 preflight
+        job.add_step("preflight", "Checking proxy, provider and Codex target")
+        if proxy not in PROXY_META:
+            raise RuntimeError("Unknown proxy")
+        if target not in ("desktop", "terminal"):
+            raise RuntimeError("Unknown Codex target")
+        provs = load_providers()
+        p = provider_by_id(provs, mode)
+        ok, err = provider_ready(p)
+        if not ok:
+            raise RuntimeError(err)
+        if proxy == "abdo":
+            if not find_node():
+                raise RuntimeError("Abdo Proxy requires Node.js — install Node.js LTS or use Exo Switch")
+        else:
+            ensure_exo_installed()
+        if target == "desktop":
+            if not detect_desktop():
+                raise RuntimeError("Codex Desktop is not installed — click Wire Codex or choose Codex Terminal")
+        else:
+            if not detect_cli():
+                raise RuntimeError("Codex CLI is not installed — install Codex CLI or click Wire Codex")
+        job.label = p.get("label") or p["id"]
+        job.update_step("preflight", "done",
+                        f"{proxy_label(proxy)} • {job.label} → {proxy_url_for(proxy, mode)} • {'Codex Desktop' if target == 'desktop' else 'Codex Terminal'}")
+
+        # 2 backup
+        job.add_step("backup", "Backing up settings")
+        ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+        tag = re.sub(r"[^A-Za-z0-9_-]", "", f"{proxy}-{mode}")
+        bak_dir = DATA_DIR / "backups"
+        bak_dir.mkdir(parents=True, exist_ok=True)
+        bak_parts = []
+        if CONFIG_TOML.exists():
+            b = bak_dir / f"config.toml.bak-{tag}-{ts}"
+            shutil.copy2(CONFIG_TOML, b)
+            bak_parts.append(b.name)
+        if EXO_CONFIG.exists():
+            b2 = bak_dir / f"proxy_config.json.bak-{tag}-{ts}"
+            shutil.copy2(EXO_CONFIG, b2)
+            bak_parts.append(b2.name)
+        if not bak_parts:
+            bak_parts.append("No settings files yet")
+        job.update_step("backup", "done", " • ".join(bak_parts))
+
+        # 3 close target
+        job.add_step("close", "Preparing " + ("Desktop" if target == "desktop" else "Terminal"))
+        if target == "desktop":
+            closed = close_desktop()
+            if closed["wasRunning"]:
+                job.update_step("close", "done", "Codex Desktop closed")
+            else:
+                job.update_step("close", "skipped", "Codex Desktop was not running")
+        else:
+            job.update_step("close", "skipped", "Codex Terminal does not need closing — a new window will open")
+
+        # 4 config
+        job.add_step("desktop", "Updating Codex configuration")
+        dres = update_codex_config(provs, proxy, mode)
+        job.update_step("desktop", "done",
+                        f"Active provider: {dres['activeProvider']} → {dres['baseUrl']} • Model: {dres['model']}")
+
+        # 5 stop other proxy
+        other = "exo" if proxy == "abdo" else "abdo"
+        job.add_step("stopOther", f"Stopping {proxy_label(other)}")
+        ores = stop_exo() if other == "exo" else stop_abdo()
+        if ores["wasRunning"]:
+            job.update_step("stopOther", "done", f"Stopped {proxy_label(other)} completely")
+        else:
+            job.update_step("stopOther", "skipped", f"{proxy_label(other)} was not running")
+
+        # 6 selected proxy
+        job.add_step("proxy", f"Starting and configuring {proxy_label(proxy)}")
+        if proxy == "abdo":
+            pres = ensure_abdo_mode(provs, mode)
+            if exo_health(timeout=0.8):
+                raise RuntimeError("Exo Switch is still running")
+        else:
+            pres = ensure_exo_mode(provs, mode)
+            if abdo_health(timeout=0.8):
+                raise RuntimeError("Abdo Proxy is still running")
+        job.update_step("proxy", "done",
+                        f"{pres.get('note')} • {pres.get('upstream') or ''}".strip(" •"))
+
+        # 7 launch target
+        job.add_step("launch", "Launching " + ("Codex Desktop" if target == "desktop" else "Codex Terminal"))
+        if target == "desktop":
+            exe_path = launch_desktop()
+            job.update_step("launch", "done", f"Codex Desktop launched: {exe_path}")
+        else:
+            cli_path = launch_terminal()
+            job.update_step("launch", "done", f"Codex Terminal opened: {cli_path}")
+
+        # 8 verify + window
+        job.add_step("verify", "Verifying launch and sync")
+        vres = verify_after_launch(proxy, mode, target, timeout=35)
+        detail = (
+            f"{proxy_label(proxy)}: {mode} • {'Failover disabled ✓ • ' if proxy == 'exo' else ''}"
+            f"{'Desktop' if target == 'desktop' else 'Terminal'} running • {vres.get('desktopBaseUrl')}"
+        )
+        win_res = {"action": "skipped"}
+        try:
+            win_res = ensure_proxy_window(proxy, focus_existing=False)
+            if win_res.get("action") == "opened":
+                detail += f" • {proxy_label(proxy)}: window opened"
+            elif win_res.get("action") == "already-open":
+                detail += f" • {proxy_label(proxy)}: window already open"
+        except Exception as we:
+            win_res = {"action": "error", "error": str(we)}
+        vres["proxyWindow"] = win_res
+        job.update_step("verify", "done", detail)
+
+        state = read_state()
+        state["selectedTarget"] = target
+        state["lastSwitch"] = {
+            "proxy": proxy, "proxyLabel": proxy_label(proxy),
+            "mode": mode, "label": job.label, "target": target,
+            "targetLabel": "Codex Desktop" if target == "desktop" else "Codex Terminal",
+            "at": now_local(), "ok": True,
+            "summary": f"Switched to {job.label} via {proxy_label(proxy)} — {'Codex Desktop' if target == 'desktop' else 'Codex Terminal'}",
+        }
+        write_state(state)
+        result = {
+            "proxy": proxy, "proxyLabel": proxy_label(proxy),
+            "mode": mode, "label": job.label, "target": target,
+            "targetLabel": "Codex Desktop" if target == "desktop" else "Codex Terminal",
+            "verification": vres,
+            "summary": state["lastSwitch"]["summary"],
+        }
+        job.finish("done", result=result)
+    except Exception as e:
+        msg = str(e) or e.__class__.__name__
+        with job.lock:
+            for s in reversed(job.steps):
+                if s["state"] == "running":
+                    s["state"] = "error"
+                    s["detail"] = msg
+                    break
+        state = read_state()
+        state["lastSwitch"] = {
+            "proxy": proxy, "proxyLabel": proxy_label(proxy), "mode": mode, "label": job.label,
+            "target": target, "at": now_local(), "ok": False, "summary": msg,
+        }
+        write_state(state)
+        job.finish("error", error=msg)
+    finally:
+        try:
+            JOB_LOCK.release()
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------------------
+# HTTP API
+# ---------------------------------------------------------------------------
+class Handler(BaseHTTPRequestHandler):
+    server_version = "AmKhCodexSwitcher/1.0"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _touch(self):
+        global SERVER_LAST_REQUEST
+        SERVER_LAST_REQUEST = time.time()
+
+    def _send(self, status, body: bytes, content_type: str):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except Exception:
+            pass
+
+    def _json(self, status, obj):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self._send(status, body, "application/json; charset=utf-8")
+
+    def do_GET(self):
+        self._touch()
+        path = urlparse(self.path).path
+        try:
+            if path in ("/", "/index.html"):
+                self._send(200, UI_FILE.read_bytes(), "text/html; charset=utf-8")
+                return
+            if path == "/favicon.ico":
+                if ICON_FILE.exists():
+                    self._send(200, ICON_FILE.read_bytes(), "image/x-icon")
+                else:
+                    self._send(204, b"", "image/x-icon")
+                return
+            if path.startswith("/assets/"):
+                name = path[len("/assets/"):]
+                if not name or "/" in name or "\\" in name or ".." in name:
+                    self._json(404, {"ok": False, "error": "not found"})
+                    return
+                fp = BASE_DIR / "assets" / name
+                if not fp.is_file():
+                    self._json(404, {"ok": False, "error": "not found"})
+                    return
+                ctype = "font/woff2" if name.lower().endswith(".woff2") else "application/octet-stream"
+                self._send(200, fp.read_bytes(), ctype)
+                return
+            if path == "/api/ping":
+                self._json(200, {"ok": True, "app": "amkh-codex-switcher", "version": APP_VERSION, "time": now_local()})
+                return
+            if path == "/api/status":
+                self._json(200, get_status())
+                return
+            if path == "/api/providers":
+                self._json(200, get_providers_full())
+                return
+            if path == "/api/detect":
+                self._json(200, get_providers_full())
+                return
+            if path.startswith("/api/job/"):
+                jid = path.rsplit("/", 1)[-1]
+                with JOBS_LOCK:
+                    job = JOBS.get(jid)
+                if not job:
+                    self._json(404, {"ok": False, "error": "Job not found"})
+                    return
+                self._json(200, {"ok": True, "job": job.to_dict()})
+                return
+            self._json(404, {"ok": False, "error": "not found"})
+        except Exception as e:
+            self._json(500, {"ok": False, "error": str(e)})
+
+    def do_POST(self):
+        self._touch()
+        path = urlparse(self.path).path
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length) if length else b"{}"
+            try:
+                body = json.loads(raw.decode("utf-8")) if raw else {}
+            except Exception:
+                body = {}
+            if path == "/api/switch":
+                proxy = str(body.get("proxy") or "").strip().lower()
+                mode = str(body.get("mode") or "").strip()
+                target = str(body.get("target") or "").strip().lower()
+                if not proxy or proxy not in PROXY_META:
+                    self._json(400, {"ok": False, "error": "Unknown proxy"})
+                    return
+                if not mode:
+                    self._json(400, {"ok": False, "error": "No provider selected"})
+                    return
+                provs = load_providers()
+                p = provider_by_id(provs, mode)
+                ok, err = provider_ready(p)
+                if not ok:
+                    self._json(400, {"ok": False, "error": err})
+                    return
+                if not target:
+                    target = read_state().get("selectedTarget") or "desktop"
+                if target not in ("desktop", "terminal"):
+                    self._json(400, {"ok": False, "error": "Unknown Codex target"})
+                    return
+                if not JOB_LOCK.acquire(blocking=False):
+                    self._json(409, {"ok": False, "error": "A switch operation is already running"})
+                    return
+                job = Job(proxy, mode, p.get("label") or mode, target)
+                with JOBS_LOCK:
+                    JOBS[job.id] = job
+                threading.Thread(target=perform_switch, args=(job, proxy, mode, target), daemon=True).start()
+                self._json(202, {"ok": True, "job": job.to_dict()})
+                return
+            if path == "/api/providers":
+                try:
+                    res = save_providers_from_api(body.get("providers") or [])
+                    self._json(200, res)
+                except Exception as e:
+                    self._json(400, {"ok": False, "error": str(e)})
+                return
+            if path == "/api/wire":
+                try:
+                    res = wire_codex(body.get("targets"))
+                    self._json(200, res)
+                except Exception as e:
+                    self._json(400, {"ok": False, "error": str(e)})
+                return
+            if path == "/api/proxy/window":
+                proxy = str(body.get("proxy") or "").strip().lower()
+                if proxy not in PROXY_META:
+                    self._json(400, {"ok": False, "error": "Unknown proxy"})
+                    return
+                running = exo_health() is not None if proxy == "exo" else abdo_health() is not None
+                if not running:
+                    self._json(409, {"ok": False, "error": f"{proxy_label(proxy)} is not running"})
+                    return
+                res = ensure_proxy_window(proxy, focus_existing=True)
+                self._json(200, {"ok": True, "proxy": proxy, "result": res})
+                return
+            self._json(404, {"ok": False, "error": "not found"})
+        except Exception as e:
+            self._json(500, {"ok": False, "error": str(e)})
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = False
+
+
+def ping_app(port, timeout=1.2):
+    try:
+        j = http_json(f"http://127.0.0.1:{port}/api/ping", timeout=timeout)
+        return isinstance(j, dict) and j.get("app") == "amkh-codex-switcher"
+    except Exception:
+        return False
+
+
+def app_window_open_for_port(port):
+    token = f"http://127.0.0.1:{port}"
+    try:
+        for bp in get_processes():
+            if str(bp.get("Name") or "").lower() not in ("msedge.exe", "chrome.exe", "brave.exe"):
+                continue
+            cmd = str(bp.get("CommandLine") or "")
+            if "--app=" in cmd and token in cmd:
+                return True
+    except Exception:
+        pass
+    try:
+        for w in enum_windows():
+            if w["title"].strip() == "Am-Kh Codex Switcher":
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def focus_app_window_for_port(port):
+    token = f"http://127.0.0.1:{port}"
+    try:
+        for bp in get_processes():
+            if str(bp.get("Name") or "").lower() not in ("msedge.exe", "chrome.exe", "brave.exe"):
+                continue
+            cmd = str(bp.get("CommandLine") or "")
+            if "--app=" not in cmd or token not in cmd:
+                continue
+            bpid = bp.get("ProcessId")
+            for w in enum_windows():
+                if w["pid"] == bpid:
+                    focus_window(w["hwnd"], w["pid"])
+                    return True
+    except Exception:
+        pass
+    return False
+
+
+def open_edge(url, port):
+    if focus_app_window_for_port(port):
+        return None
+    browser = find_browser()
+    if not browser:
+        os.startfile(url)
+        return None
+    profile = BASE_DIR / "browser-profile"
+    profile.mkdir(exist_ok=True)
+    try:
+        class RECT(ctypes.Structure):
+            _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                        ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+        rc = RECT()
+        if not ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rc), 0):
+            raise RuntimeError("no work area")
+        work_x, work_y = rc.left, rc.top
+        work_w, work_h = rc.right - rc.left, rc.bottom - rc.top
+    except Exception:
+        work_x, work_y = 0, 0
+        work_w = ctypes.windll.user32.GetSystemMetrics(0) if hasattr(ctypes, "windll") else 1920
+        work_h = ctypes.windll.user32.GetSystemMetrics(1) if hasattr(ctypes, "windll") else 1080
+    win_w = min(1220, max(900, work_w - 60))
+    win_h = min(840, max(660, work_h - 36))
+    x = work_x + max(0, (work_w - win_w) // 2)
+    y = work_y + max(0, (work_h - win_h) // 2)
+    args = [
+        str(browser), f"--app={url}", f"--user-data-dir={profile}",
+        "--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-extensions",
+        "--disable-background-networking", "--disable-component-update",
+        "--disable-features=msEdgeFirstRunExperience,msEdgeSidebarV2,msEdgeTranslate",
+        f"--window-size={win_w},{win_h}", f"--window-position={x},{y}", "--new-window",
+    ]
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = 0
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                stdin=subprocess.DEVNULL, startupinfo=si, creationflags=flags)
+
+        def _wait():
+            try:
+                proc.wait()
+            except Exception:
+                pass
+            EDGE_CLOSED.set()
+
+        threading.Thread(target=_wait, daemon=True).start()
+        return proc
+    except Exception:
+        os.startfile(url)
+        EDGE_CLOSED.set()
+        return None
+
+
+def main():
+    global SERVER_LAST_REQUEST
+    if ping_app(APP_PORT):
+        open_edge(f"http://127.0.0.1:{APP_PORT}/", APP_PORT)
+        return
+    server = None
+    last_err = None
+    for port in range(APP_PORT, APP_PORT + 12):
+        try:
+            server = Server((HOST, port), Handler)
+            break
+        except OSError as e:
+            last_err = e
+            if ping_app(port):
+                open_edge(f"http://127.0.0.1:{port}/", port)
+                return
+    if server is None:
+        raise RuntimeError(f"could not bind local port: {last_err}")
+    port = server.server_address[1]
+    SERVER_LAST_REQUEST = time.time()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.25}, daemon=True).start()
+    if os.environ.get("AMKH_NO_BROWSER") != "1":
+        open_edge(f"http://127.0.0.1:{port}/", port)
+    started = time.time()
+    last_window_seen = time.time()
+    last_window_check = 0.0
+    try:
+        while True:
+            time.sleep(1.0)
+            now = time.time()
+            if JOB_LOCK.locked():
+                last_window_seen = now
+                continue
+            if now - last_window_check >= 5:
+                last_window_check = now
+                if os.environ.get("AMKH_NO_BROWSER") == "1" or app_window_open_for_port(port):
+                    last_window_seen = now
+            if now - last_window_seen > 45 and now - started > 15:
+                break
+    finally:
+        try:
+            server.shutdown()
+            server.server_close()
+        except Exception:
+            pass
+
+
+if __name__ == "__main__":
+    main()
