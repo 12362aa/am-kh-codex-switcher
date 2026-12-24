@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.pyo
+browser-profile/
+browser-profile-abdo/
+state.json
+providers.json
+backups/
+*.log
+*.bak*
+.DS_Store
+Thumbs.db
