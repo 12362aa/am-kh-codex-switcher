@@ -1,0 +1,1576 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Am-Kh Codex Switcher</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%237c3aed'/%3E%3Cstop offset='.5' stop-color='%236366f1'/%3E%3Cstop offset='1' stop-color='%2322d3ee'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M16 25h24l-6-6 4-4 13 13-13 13-4-4 6-6H16z' fill='white'/%3E%3Cpath d='M48 39H24l6 6-4 4-13-13 13-13 4 4-6 6h24z' fill='white' opacity='.82'/%3E%3Ccircle cx='13' cy='13' r='5' fill='%23fbbf24'/%3E%3Ccircle cx='51' cy='51' r='5' fill='%23f472b6'/%3E%3C/svg%3E">
+<style>
+@font-face{
+  font-family:"Cairo";
+  src:url("/assets/Cairo-latin.woff2") format("woff2");
+  font-weight:400 900; font-style:normal; font-display:swap;
+}
+@property --ang{syntax:"<angle>"; initial-value:0deg; inherits:false}
+:root{
+  --bg:#04070f; --panel:rgba(12,19,36,.72); --panel2:rgba(23,33,58,.55);
+  --line:rgba(148,163,184,.14); --line2:rgba(148,163,184,.26);
+  --text:#f1f5ff; --muted:#93a4c3; --dim:#64748b;
+  --brand1:#0ea5e9; --brand2:#8b5cf6; --ok:#34d399; --warn:#fbbf24; --bad:#fb7185;
+  --radius:22px; --shadow:0 26px 70px rgba(0,0,0,.55);
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0; background:var(--bg); color:var(--text); overflow-x:hidden;
+  font-family:"Cairo","Segoe UI Variable Display","Segoe UI","Tahoma",sans-serif;
+  font-size:13.5px; line-height:1.65; -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility;
+}
+::selection{background:rgba(99,102,241,.5)}
+.mono{font-family:"Cascadia Mono","Cascadia Code","Consolas",monospace; font-size:.92em; letter-spacing:-.2px}
+
+/* ---------- animated backdrop ---------- */
+.bg{position:fixed; inset:0; overflow:hidden; pointer-events:none; z-index:0;
+  background:
+    radial-gradient(1200px 760px at 86% -18%, rgba(99,102,241,.26), transparent 62%),
+    radial-gradient(980px 640px at 2% 112%, rgba(34,211,238,.16), transparent 60%),
+    radial-gradient(700px 500px at 55% 45%, rgba(168,85,247,.08), transparent 65%),
+    linear-gradient(165deg,#04070f 0%,#070d1c 48%,#04070f 100%);
+}
+#fx{position:absolute; inset:0; width:100%; height:100%; opacity:.8}
+.aurora{position:absolute; border-radius:50%; filter:blur(90px); opacity:.45; mix-blend-mode:screen; will-change:transform}
+.a1{width:520px;height:520px; background:radial-gradient(circle at 35% 35%, rgba(99,102,241,.75), transparent 65%); top:-190px; right:-130px; animation:drift1 18s ease-in-out infinite alternate}
+.a2{width:440px;height:440px; background:radial-gradient(circle at 60% 40%, rgba(34,211,238,.55), transparent 65%); bottom:-190px; left:-110px; animation:drift2 22s ease-in-out infinite alternate}
+.a3{width:300px;height:300px; background:radial-gradient(circle at 50% 50%, rgba(217,70,239,.38), transparent 65%); top:38%; left:44%; animation:drift3 26s ease-in-out infinite alternate}
+@keyframes drift1{from{transform:translate3d(0,0,0) scale(1)}to{transform:translate3d(-70px,55px,0) scale(1.14)}}
+@keyframes drift2{from{transform:translate3d(0,0,0) scale(1)}to{transform:translate3d(65px,-50px,0) scale(1.12)}}
+@keyframes drift3{from{transform:translate3d(0,0,0) scale(.92)}to{transform:translate3d(-45px,-70px,0) scale(1.16)}}
+.grid-lines{position:absolute; inset:0; opacity:.5;
+  background-image:linear-gradient(rgba(148,163,184,.06) 1px, transparent 1px),linear-gradient(90deg, rgba(148,163,184,.06) 1px, transparent 1px);
+  background-size:52px 52px;
+  -webkit-mask-image:radial-gradient(ellipse 75% 62% at 50% 38%, #000 12%, transparent 78%);
+  mask-image:radial-gradient(ellipse 75% 62% at 50% 38%, #000 12%, transparent 78%);
+}
+.noise{position:absolute; inset:0; opacity:.035; mix-blend-mode:overlay;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.8'/%3E%3C/svg%3E");
+}
+.vignette{position:absolute; inset:0; background:radial-gradient(ellipse at 50% 42%, transparent 45%, rgba(2,5,12,.62) 100%)}
+
+.app{position:relative; z-index:1; max-width:1180px; margin:0 auto; padding:11px 20px 10px; display:flex; flex-direction:column; gap:9px; min-height:100%}
+
+/* ---------- topbar ---------- */
+.topbar{display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap}
+.brand{display:flex; align-items:center; gap:11px}
+.logo{position:relative; width:42px; height:42px; border-radius:13px; display:grid; place-items:center; flex:0 0 auto;
+  background:linear-gradient(135deg,var(--brand1),var(--brand2));
+  box-shadow:0 10px 26px rgba(99,102,241,.42), inset 0 1px 0 rgba(255,255,255,.4)}
+.logo::after{content:""; position:absolute; inset:-4px; border-radius:16px; border:1px solid rgba(129,140,248,.35); animation:ringPulse 3.4s ease-out infinite}
+@keyframes ringPulse{0%{transform:scale(.94); opacity:.85}70%,100%{transform:scale(1.16); opacity:0}}
+.logo svg{width:24px; height:24px; filter:drop-shadow(0 2px 5px rgba(0,0,0,.25))}
+.brand h1{margin:0; font-size:18px; font-weight:800; letter-spacing:-.3px; line-height:1.3;
+  background:linear-gradient(90deg,#fff 15%,#c7d2fe 55%,#67e8f9 100%); -webkit-background-clip:text; background-clip:text; color:transparent}
+.brand p{margin:0; color:var(--muted); font-size:11px; line-height:1.4}
+.chips{display:flex; align-items:center; gap:7px; flex-wrap:wrap}
+.chip{display:inline-flex; align-items:center; gap:6px; padding:6px 11px; border-radius:999px;
+  background:rgba(10,16,32,.72); border:1px solid var(--line); color:var(--muted); font-size:11.5px; font-weight:600;
+  backdrop-filter:blur(12px); white-space:nowrap; transition:border-color .3s, color .3s, background .3s}
+.chip b{color:var(--text); font-weight:700}
+.dot{width:7px; height:7px; border-radius:50%; background:var(--dim); flex:0 0 auto; transition:background .3s}
+.chip.ok .dot{background:var(--ok); box-shadow:0 0 0 4px rgba(52,211,153,.13), 0 0 10px rgba(52,211,153,.6); animation:dotPulse 2s ease-in-out infinite}
+.chip.warn .dot{background:var(--warn); box-shadow:0 0 0 4px rgba(251,191,36,.13)}
+.chip.bad .dot{background:var(--bad); box-shadow:0 0 0 4px rgba(251,113,133,.13)}
+.chip.ok{border-color:rgba(52,211,153,.22)}
+.chip.warn{border-color:rgba(251,191,36,.22)}
+@keyframes dotPulse{0%,100%{opacity:1}50%{opacity:.45}}
+.clock-chip svg{width:13px; height:13px; opacity:.75}
+.clock-chip b{font-variant-numeric:tabular-nums}
+.icon-btn{width:33px; height:33px; border-radius:11px; border:1px solid var(--line); background:rgba(10,16,32,.72);
+  color:var(--muted); cursor:pointer; display:grid; place-items:center; transition:.2s; backdrop-filter:blur(12px)}
+.icon-btn:hover{color:var(--text); border-color:var(--line2); background:rgba(30,41,59,.85); transform:translateY(-1px)}
+.icon-btn:active{transform:none}
+.icon-btn.spinning svg{animation:spin 1s linear infinite}
+.icon-btn svg{width:16px; height:16px}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* ---------- hero ---------- */
+.hero{position:relative; overflow:hidden; border-radius:var(--radius); padding:16px 20px;
+  background:linear-gradient(135deg,rgba(19,29,54,.78),rgba(9,14,28,.76));
+  border:1px solid rgba(148,163,184,.13); box-shadow:var(--shadow); backdrop-filter:blur(18px);
+  display:flex; align-items:center; justify-content:space-between; gap:20px; flex-wrap:wrap;
+  transition:border-color .5s}
+.hero::before{content:""; position:absolute; inset:0; border-radius:inherit; padding:1.2px; pointer-events:none;
+  background:conic-gradient(from var(--ang), transparent 0 48%, color-mix(in srgb,var(--accent,#6366f1) 72%, transparent) 68%, rgba(99,102,241,.55) 78%, transparent 92%);
+  -webkit-mask:linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite:xor; mask-composite:exclude;
+  animation:rotateAng 9s linear infinite; opacity:.9}
+@keyframes rotateAng{to{--ang:360deg}}
+.hero::after{content:""; position:absolute; inset:0; pointer-events:none;
+  background:radial-gradient(480px 200px at 88% -20%, color-mix(in srgb,var(--accent,#6366f1) 26%, transparent), transparent 70%);
+  transition:background .5s}
+.hero-main{position:relative; z-index:1; flex:1 1 520px; min-width:300px}
+.eyebrow{display:inline-flex; align-items:center; gap:6px; font-size:10.5px; font-weight:800; color:#a5b4fc; letter-spacing:.5px; margin-bottom:6px}
+.eyebrow .spark{width:13px; height:13px; animation:sparkle 2.4s ease-in-out infinite}
+@keyframes sparkle{0%,100%{opacity:.55; transform:scale(.9) rotate(0)}50%{opacity:1; transform:scale(1.12) rotate(18deg)}}
+.current-row{display:flex; align-items:center; gap:14px}
+.current-badge{position:relative; width:58px; height:58px; border-radius:18px; display:grid; place-items:center; flex:0 0 auto;
+  color:#fff; background:linear-gradient(135deg,var(--accent,#6366f1),color-mix(in srgb,var(--accent,#6366f1) 45%, #0b1022));
+  box-shadow:0 12px 32px color-mix(in srgb,var(--accent,#6366f1) 38%, transparent), inset 0 1px 0 rgba(255,255,255,.35);
+  border:1px solid rgba(255,255,255,.18); transition:background .5s, box-shadow .5s}
+.current-badge svg{width:29px; height:29px; position:relative; z-index:1; filter:drop-shadow(0 3px 8px rgba(0,0,0,.3))}
+.current-badge::before,.current-badge::after{content:""; position:absolute; inset:-6px; border-radius:22px; border:1px solid color-mix(in srgb,var(--accent,#6366f1) 45%, transparent); animation:aura 3.6s ease-out infinite; pointer-events:none}
+.current-badge::after{animation-delay:1.8s}
+@keyframes aura{0%{transform:scale(.9); opacity:.75}75%,100%{transform:scale(1.22); opacity:0}}
+.current-name{font-size:26px; font-weight:900; letter-spacing:-.5px; line-height:1.15;
+  background:linear-gradient(90deg,#fff 20%, color-mix(in srgb,var(--accent,#a5b4fc) 55%, #fff) 100%);
+  -webkit-background-clip:text; background-clip:text; color:transparent}
+.current-url{color:var(--muted); font-size:11.5px; margin-top:2px; opacity:.9}
+.meta-row{display:flex; align-items:center; gap:7px; flex-wrap:wrap; margin-top:11px}
+.meta-pill{display:inline-flex; align-items:center; gap:5px; padding:4px 9px; border-radius:9px; font-size:10.8px;
+  color:var(--muted); background:rgba(2,6,23,.46); border:1px solid var(--line)}
+.meta-pill b{color:var(--text); font-weight:700}
+.meta-pill svg{width:12px; height:12px; opacity:.7}
+.sync-pill{display:inline-flex; align-items:center; gap:5px; padding:4px 10px; border-radius:999px; font-size:10.8px; font-weight:800; transition:.3s}
+.sync-pill svg{width:12px; height:12px}
+.sync-pill.ok{color:#6ee7b7; background:rgba(16,185,129,.12); border:1px solid rgba(52,211,153,.28)}
+.sync-pill.bad{color:#fda4af; background:rgba(244,63,94,.12); border:1px solid rgba(251,113,133,.3)}
+.hero-side{position:relative; z-index:1; display:grid; grid-template-columns:1fr 1fr; gap:8px; align-content:center; min-width:320px; flex:0 1 360px}
+.stat{display:flex; align-items:center; gap:9px; padding:9px 11px; border-radius:13px; background:rgba(2,6,23,.4); border:1px solid var(--line);
+  transition:border-color .3s, background .3s}
+.stat:hover{border-color:var(--line2); background:rgba(2,6,23,.55)}
+.stat-ico{width:30px; height:30px; border-radius:10px; display:grid; place-items:center; flex:0 0 auto; color:#a5b4fc;
+  background:rgba(99,102,241,.12); border:1px solid rgba(99,102,241,.2)}
+.stat-ico svg{width:15px; height:15px}
+.stat-body{min-width:0}
+.stat span{display:block; color:var(--dim); font-size:10px; line-height:1.3; margin-bottom:1px}
+.stat b{display:block; font-size:12.5px; font-weight:800; line-height:1.35; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.stat small{display:block; color:var(--muted); font-size:9.8px; line-height:1.35; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.last-op{grid-column:1/-1; display:flex; align-items:center; gap:6px; color:var(--dim); font-size:10.5px; padding:0 3px; min-height:15px}
+.last-op b{color:var(--muted); font-weight:700}
+.lo-dot{width:5px; height:5px; border-radius:50%; background:var(--ok); box-shadow:0 0 7px rgba(52,211,153,.7); flex:0 0 auto}
+.last-op.fail .lo-dot{background:var(--bad); box-shadow:0 0 7px rgba(251,113,133,.7)}
+
+.sync-warning{display:flex; align-items:center; gap:9px; padding:9px 14px; border-radius:13px;
+  background:rgba(251,191,36,.09); border:1px solid rgba(251,191,36,.28); color:#fde68a; font-size:12px;
+  animation:slideDown .35s cubic-bezier(.2,.8,.25,1) both}
+.sync-warning svg{width:17px; height:17px; flex:0 0 auto}
+@keyframes slideDown{from{opacity:0; transform:translateY(-6px)}to{opacity:1; transform:none}}
+.hidden{display:none !important}
+
+/* ---------- proxy engine selector ---------- */
+.proxy-panel{display:flex; align-items:center; gap:14px; padding:10px 13px; border-radius:18px;
+  background:linear-gradient(135deg,rgba(19,29,54,.68),rgba(9,14,28,.74)); border:1px solid var(--line);
+  box-shadow:0 12px 34px rgba(0,0,0,.22); backdrop-filter:blur(16px); flex-wrap:wrap}
+.proxy-head{flex:0 0 auto; padding:0 4px; min-width:150px}
+.proxy-head h2{margin:0; font-size:13px; font-weight:900; display:flex; align-items:center; gap:6px}
+.proxy-head h2 svg{width:14px; height:14px; color:#a5b4fc}
+.proxy-head p{margin:1px 0 0; color:var(--dim); font-size:9.8px; line-height:1.5}
+.proxy-grid{flex:1 1 520px; display:grid; grid-template-columns:1fr 1fr; gap:9px; min-width:0}
+.proxy-card{position:relative; overflow:hidden; display:flex; align-items:center; gap:10px; text-align:right;
+  padding:8px 11px; border-radius:14px; border:1px solid var(--line); background:rgba(2,6,23,.38);
+  color:var(--text); font-family:inherit; cursor:pointer; isolation:isolate;
+  transition:transform .24s cubic-bezier(.2,.8,.25,1), border-color .25s, box-shadow .25s, background .25s}
+.proxy-card::before{content:""; position:absolute; inset:0; z-index:-1; opacity:0; transition:opacity .3s;
+  background:radial-gradient(260px 90px at 85% 0%, color-mix(in srgb,var(--pa) 20%, transparent), transparent 70%)}
+.proxy-card:hover{transform:translateY(-2px); border-color:color-mix(in srgb,var(--pa) 48%, var(--line2)); background:rgba(12,19,36,.6)}
+.proxy-card:hover::before{opacity:1}
+.proxy-card.active{border-color:color-mix(in srgb,var(--pa) 62%, transparent);
+  background:linear-gradient(135deg,color-mix(in srgb,var(--pa) 11%, rgba(12,19,36,.72)),rgba(9,14,28,.72));
+  box-shadow:0 0 0 1px color-mix(in srgb,var(--pa) 26%, transparent), 0 10px 28px color-mix(in srgb,var(--pa) 16%, transparent)}
+.proxy-card.active::before{opacity:.9}
+.proxy-ico{width:36px; height:36px; border-radius:11px; display:grid; place-items:center; flex:0 0 auto; color:#fff;
+  background:linear-gradient(135deg,var(--pa),color-mix(in srgb,var(--pa) 45%, #0b1022));
+  box-shadow:0 7px 18px color-mix(in srgb,var(--pa) 28%, transparent), inset 0 1px 0 rgba(255,255,255,.3);
+  border:1px solid rgba(255,255,255,.14); transition:transform .3s cubic-bezier(.2,.8,.25,1)}
+.proxy-ico svg{width:20px; height:20px; filter:drop-shadow(0 2px 4px rgba(0,0,0,.28))}
+.proxy-card:hover .proxy-ico{transform:scale(1.06) rotate(-3deg)}
+.proxy-info{flex:1; min-width:0}
+.proxy-name{font-size:12.5px; font-weight:900; display:flex; align-items:center; gap:6px; line-height:1.35}
+.proxy-tag{font-size:8.8px; font-weight:800; padding:1px 6px; border-radius:6px; color:color-mix(in srgb,var(--pa) 80%, #fff);
+  background:color-mix(in srgb,var(--pa) 14%, transparent); border:1px solid color-mix(in srgb,var(--pa) 30%, transparent)}
+.proxy-sub{font-size:9.5px; color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; line-height:1.5}
+.proxy-side{display:flex; flex-direction:column; align-items:flex-end; gap:3px; flex:0 0 auto}
+.proxy-status{display:inline-flex; align-items:center; gap:5px; font-size:9.8px; font-weight:700; color:var(--muted); white-space:nowrap}
+.pdot{width:6px; height:6px; border-radius:50%; background:var(--dim); transition:.3s}
+.proxy-card.running .pdot{background:var(--ok); box-shadow:0 0 0 3px rgba(52,211,153,.13), 0 0 8px rgba(52,211,153,.6); animation:dotPulse 2s infinite}
+.proxy-card.running .proxy-status{color:#86efac}
+.proxy-card.active-badge-on .proxy-active-badge{display:inline-flex}
+.proxy-active-badge{display:none; align-items:center; gap:4px; font-size:8.8px; font-weight:900; padding:2px 7px; border-radius:999px;
+  color:#fff; background:linear-gradient(135deg,var(--pa),color-mix(in srgb,var(--pa) 60%, #312e81));
+  box-shadow:0 4px 12px color-mix(in srgb,var(--pa) 28%, transparent); white-space:nowrap}
+.proxy-warn-badge{display:none; font-size:8.8px; font-weight:900; padding:2px 7px; border-radius:999px; color:#fecdd3;
+  background:rgba(244,63,94,.16); border:1px solid rgba(251,113,133,.35); white-space:nowrap}
+.proxy-card.failover-warn .proxy-warn-badge{display:inline-flex}
+.proxy-card.failover-warn .proxy-active-badge{display:none}
+
+/* ---------- control row: proxy engine + codex target ---------- */
+.control-row{display:grid; grid-template-columns:1fr 1fr; gap:10px}
+.control-row .proxy-panel{flex-direction:column; align-items:stretch; gap:7px; padding:9px 11px 10px}
+.control-row .proxy-head{flex:initial; display:flex; align-items:center; justify-content:space-between; gap:8px; min-width:0; padding:0 2px}
+.control-row .proxy-head h2{font-size:12px}
+.control-row .proxy-head p{margin:0; font-size:9px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.control-row .proxy-grid{flex:initial; min-width:0; gap:7px}
+.control-row .proxy-card{padding:6px 9px; gap:8px; border-radius:12px}
+.control-row .proxy-ico{width:31px; height:31px; border-radius:10px}
+.control-row .proxy-ico svg{width:17px; height:17px}
+.control-row .proxy-name{font-size:11.5px; gap:4px}
+.control-row .proxy-tag{font-size:8px; padding:1px 4px}
+.control-row .proxy-sub{font-size:8.8px}
+.control-row .proxy-status{font-size:9px}
+.control-row .proxy-active-badge,.control-row .proxy-warn-badge{font-size:8px; padding:1px 6px}
+.target-card .proxy-ico{background:linear-gradient(135deg,var(--pa),color-mix(in srgb,var(--pa) 42%, #0b1022))}
+.target-card.not-installed{opacity:.72}
+.target-card.not-installed .pdot{background:var(--bad)}
+.target-card.not-installed .proxy-status{color:#fda4af}
+.target-card.not-installed .proxy-warn-badge{display:inline-flex}
+.target-card.not-installed .proxy-active-badge{display:none}
+
+.p-foot-actions{display:flex; align-items:center; gap:5px}
+.key-btn{width:27px; height:27px; border-radius:9px; border:1px solid var(--line); background:rgba(255,255,255,.04);
+  color:var(--muted); cursor:pointer; display:grid; place-items:center; transition:.2s; flex:0 0 auto; padding:0}
+.key-btn:hover{color:#fff; border-color:color-mix(in srgb,var(--accent) 55%, var(--line2)); background:color-mix(in srgb,var(--accent) 12%, transparent)}
+.key-btn svg{width:13px; height:13px}
+.tag.ok{color:#6ee7b7; border-color:rgba(52,211,153,.25); background:rgba(16,185,129,.08)}
+.tag.warn{color:#fcd34d; border-color:rgba(251,191,36,.25); background:rgba(251,191,36,.07)}
+.p-card.custom-card{background:linear-gradient(160deg,rgba(60,25,70,.42),rgba(9,14,28,.84))}
+.p-card.custom-card .p-icon{box-shadow:0 8px 22px rgba(244,114,182,.3), inset 0 1px 0 rgba(255,255,255,.32)}
+
+.top-action{display:inline-flex; align-items:center; gap:6px; height:33px; padding:0 11px; border-radius:11px; border:1px solid var(--line);
+  background:rgba(10,16,32,.72); color:var(--muted); cursor:pointer; font-family:inherit; font-size:11px; font-weight:800; transition:.2s; backdrop-filter:blur(12px); white-space:nowrap}
+.top-action:hover{color:var(--text); border-color:var(--line2); background:rgba(30,41,59,.85); transform:translateY(-1px)}
+.top-action svg{width:14px; height:14px}
+.top-action.primary{color:#fff; border-color:transparent; background:linear-gradient(135deg,var(--brand1),var(--brand2)); box-shadow:0 8px 20px rgba(14,165,233,.28)}
+.top-action.primary:hover{filter:brightness(1.1)}
+
+/* settings + wire modals */
+.modal.settings-modal{width:min(680px,100%)}
+.modal.wire-modal{width:min(560px,100%)}
+.settings-list{display:flex; flex-direction:column; gap:7px; max-height:52vh; overflow:auto; padding-left:2px; margin-bottom:4px}
+.set-row{display:grid; grid-template-columns:145px 1fr; gap:10px; align-items:center; padding:7px 10px; border-radius:12px;
+  background:rgba(255,255,255,.028); border:1px solid var(--line); transition:.2s}
+.set-row.focus{border-color:var(--brand1); box-shadow:0 0 0 1px rgba(14,165,233,.25); background:rgba(14,165,233,.05)}
+.set-label{display:flex; align-items:center; gap:8px; font-size:12px; font-weight:800; min-width:0}
+.set-label span{white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.set-dot{width:26px; height:26px; border-radius:8px; display:grid; place-items:center; font-size:10px; font-weight:900; color:#fff; flex:0 0 auto;
+  background:linear-gradient(135deg,var(--sc,#6366f1),color-mix(in srgb,var(--sc,#6366f1) 50%, #0b1022))}
+.set-input-wrap{position:relative; display:flex; align-items:center}
+.set-input{width:100%; padding:7px 10px; border-radius:10px; border:1px solid var(--line); background:rgba(2,6,23,.55); color:var(--text);
+  font-family:inherit; font-size:11.5px; outline:none; direction:ltr; text-align:left; transition:.2s}
+.set-input:focus{border-color:var(--brand1); box-shadow:0 0 0 2px rgba(14,165,233,.15)}
+.set-input.key-input{padding-left:32px}
+.set-eye{position:absolute; left:5px; width:24px; height:24px; border:0; background:transparent; color:var(--muted); cursor:pointer; border-radius:7px; display:grid; place-items:center}
+.set-eye:hover{color:#fff}
+.set-eye svg{width:14px; height:14px}
+.custom-fields{grid-column:1/-1; display:grid; grid-template-columns:1fr 1fr; gap:8px; padding-top:2px}
+.custom-fields .cf{display:flex; flex-direction:column; gap:3px}
+.custom-fields .cf.full{grid-column:1/-1}
+.custom-fields label{font-size:10px; color:var(--dim); font-weight:700}
+.set-note{font-size:10.5px; color:var(--dim); margin:2px 0 0; line-height:1.6}
+.wire-row{display:flex; align-items:center; justify-content:space-between; gap:10px; padding:9px 12px; border-radius:12px;
+  background:rgba(255,255,255,.03); border:1px solid var(--line); margin-bottom:7px}
+.wire-row .wr-l{display:flex; align-items:center; gap:9px; font-size:12px; font-weight:800; min-width:0}
+.wire-row .wr-ico{width:32px; height:32px; border-radius:10px; display:grid; place-items:center; flex:0 0 auto; background:rgba(14,165,233,.12); color:#7dd3fc; border:1px solid rgba(14,165,233,.25)}
+.wire-row .wr-ico svg{width:17px; height:17px}
+.wire-path{font-size:9.5px; color:var(--dim); margin-top:2px; word-break:break-all; direction:ltr; text-align:right; max-width:330px}
+.wire-status{font-size:10px; font-weight:800; padding:3px 9px; border-radius:999px; white-space:nowrap}
+.wire-status.ok{color:#6ee7b7; background:rgba(16,185,129,.12); border:1px solid rgba(52,211,153,.28)}
+.wire-status.no{color:#fda4af; background:rgba(244,63,94,.1); border:1px solid rgba(251,113,133,.28)}
+.wire-result{margin-top:10px; padding:10px 12px; border-radius:12px; font-size:11.5px; line-height:1.6; background:rgba(16,185,129,.08); border:1px solid rgba(52,211,153,.25); color:#a7f3d0}
+.wire-result.bad{background:rgba(244,63,94,.08); border-color:rgba(251,113,133,.28); color:#fecdd3}
+
+/* ---------- section head ---------- */
+.section-head{display:flex; align-items:flex-end; justify-content:space-between; gap:12px; margin-top:1px}
+.section-head h2{margin:0; font-size:15px; font-weight:900; display:flex; align-items:center; gap:8px}
+.count-pill{font-size:10px; font-weight:800; color:#c7d2fe; padding:2px 8px; border-radius:999px; background:rgba(99,102,241,.14); border:1px solid rgba(99,102,241,.28)}
+.section-head p{margin:1px 0 0; color:var(--muted); font-size:11.5px}
+.legend{color:var(--dim); font-size:10.5px; display:flex; align-items:center; gap:5px; white-space:nowrap}
+.legend svg{width:13px; height:13px; opacity:.8}
+
+/* ---------- provider grid ---------- */
+.grid{display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px}
+.p-card{position:relative; overflow:hidden; border-radius:18px; padding:13px 14px 12px;
+  background:linear-gradient(160deg,rgba(21,32,58,.7),rgba(9,14,28,.82));
+  border:1px solid var(--line); box-shadow:0 12px 32px rgba(0,0,0,.22);
+  display:flex; flex-direction:column; gap:8px; cursor:pointer; isolation:isolate;
+  transition:transform .28s cubic-bezier(.2,.8,.25,1), border-color .3s, box-shadow .3s, background .3s;
+  animation:cardIn .55s cubic-bezier(.2,.8,.25,1) both}
+@keyframes cardIn{from{opacity:0; transform:translateY(14px) scale(.985)}to{opacity:1; transform:none}}
+.p-card::before{content:""; position:absolute; inset:0; z-index:0; pointer-events:none; opacity:0; transition:opacity .35s;
+  background:radial-gradient(320px circle at var(--mx,50%) var(--my,0%), color-mix(in srgb,var(--accent) 16%, transparent), transparent 62%)}
+.p-card::after{content:""; position:absolute; inset:0; border-radius:inherit; padding:1.3px; z-index:3; pointer-events:none; opacity:0; transition:opacity .4s;
+  background:conic-gradient(from var(--ang), transparent 0 42%, var(--accent) 68%, color-mix(in srgb,var(--accent) 40%, #fff) 78%, transparent 92%);
+  -webkit-mask:linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite:xor; mask-composite:exclude;
+  animation:rotateAng 5.5s linear infinite}
+.p-card:hover{transform:translateY(-4px) scale(1.008); border-color:color-mix(in srgb,var(--accent) 45%, var(--line2));
+  box-shadow:0 22px 46px rgba(0,0,0,.38), 0 0 0 1px color-mix(in srgb,var(--accent) 18%, transparent), 0 0 34px color-mix(in srgb,var(--accent) 12%, transparent)}
+.p-card:hover::before{opacity:1}
+.p-card.active{border-color:transparent; box-shadow:0 20px 48px rgba(0,0,0,.36), 0 0 0 1px color-mix(in srgb,var(--accent) 28%, transparent), 0 0 44px color-mix(in srgb,var(--accent) 16%, transparent)}
+.p-card.active::after{opacity:1}
+.p-card.active::before{opacity:.75}
+.p-card.partial{border-color:rgba(251,191,36,.32)}
+.p-card.celebrate{animation:celebrate .9s cubic-bezier(.2,.8,.25,1) both}
+@keyframes celebrate{0%{transform:scale(1)}28%{transform:scale(1.035); box-shadow:0 0 0 2px var(--accent), 0 0 55px color-mix(in srgb,var(--accent) 38%, transparent)}100%{transform:scale(1)}}
+.p-card > *{position:relative; z-index:1}
+.p-top{display:flex; align-items:center; gap:10px}
+.p-icon{position:relative; width:42px; height:42px; border-radius:13px; display:grid; place-items:center; flex:0 0 auto; color:#fff;
+  background:linear-gradient(135deg,var(--accent),color-mix(in srgb,var(--accent) 42%, #0b1022));
+  box-shadow:0 8px 20px color-mix(in srgb,var(--accent) 30%, transparent), inset 0 1px 0 rgba(255,255,255,.32);
+  border:1px solid rgba(255,255,255,.14); transition:transform .3s cubic-bezier(.2,.8,.25,1), box-shadow .3s}
+.p-icon svg{width:22px; height:22px; filter:drop-shadow(0 2px 5px rgba(0,0,0,.28)); transition:transform .35s cubic-bezier(.2,.8,.25,1)}
+.p-card:hover .p-icon{transform:translateY(-1px) rotate(-3deg) scale(1.04)}
+.p-card:hover .p-icon svg{transform:scale(1.08) rotate(3deg)}
+.p-card.active .p-icon{box-shadow:0 8px 24px color-mix(in srgb,var(--accent) 48%, transparent), inset 0 1px 0 rgba(255,255,255,.35), 0 0 0 3px color-mix(in srgb,var(--accent) 15%, transparent)}
+.p-title{flex:1; min-width:0}
+.p-title h3{margin:0; font-size:14.5px; font-weight:900; line-height:1.3; display:flex; align-items:center; gap:6px}
+.p-host{font-size:10.5px; color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; line-height:1.4}
+.badge{display:none; align-items:center; gap:5px; font-size:9.5px; font-weight:800; padding:3px 8px; border-radius:999px; white-space:nowrap;
+  color:color-mix(in srgb,var(--accent) 80%, #fff); background:color-mix(in srgb,var(--accent) 14%, transparent);
+  border:1px solid color-mix(in srgb,var(--accent) 34%, transparent)}
+.badge.show{display:inline-flex}
+.badge.warn-badge{color:#fcd34d; background:rgba(251,191,36,.1); border-color:rgba(251,191,36,.28)}
+.badge.warn-badge .bdot{background:var(--warn); box-shadow:0 0 7px var(--warn)}
+.badge .bdot{width:5px; height:5px; border-radius:50%; background:var(--accent); box-shadow:0 0 8px var(--accent); animation:dotPulse 1.8s ease-in-out infinite}
+.p-desc{margin:0; color:var(--muted); font-size:11px; line-height:1.5; min-height:16px}
+.p-tags{display:flex; gap:5px; flex-wrap:wrap}
+.tag{font-size:9.8px; color:var(--muted); padding:2px 7px; border-radius:7px; background:rgba(2,6,23,.46); border:1px solid var(--line); white-space:nowrap}
+.p-foot{display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:auto; padding-top:2px}
+.p-state{font-size:10.5px; color:var(--dim); display:flex; align-items:center; gap:5px; min-width:0}
+.st-dot{width:6px; height:6px; border-radius:50%; background:var(--dim); flex:0 0 auto; transition:.3s}
+.p-state.ok{color:#6ee7b7}.p-state.ok .st-dot{background:var(--ok); box-shadow:0 0 8px rgba(52,211,153,.7)}
+.p-state.part{color:#fcd34d}.p-state.part .st-dot{background:var(--warn); box-shadow:0 0 8px rgba(251,191,36,.6)}
+.switch-btn{position:relative; overflow:hidden; border:0; cursor:pointer; padding:7px 12px; border-radius:10px; font-family:inherit; font-size:11px; font-weight:800;
+  color:#fff; background:linear-gradient(135deg,var(--accent),color-mix(in srgb,var(--accent) 58%, #312e81));
+  box-shadow:0 7px 18px color-mix(in srgb,var(--accent) 24%, transparent); transition:transform .2s, filter .2s, box-shadow .2s; white-space:nowrap;
+  display:inline-flex; align-items:center; gap:5px}
+.switch-btn::after{content:""; position:absolute; top:0; bottom:0; width:40%; left:-60%; transform:skewX(-20deg);
+  background:linear-gradient(90deg,transparent,rgba(255,255,255,.35),transparent); transition:left .55s ease}
+.switch-btn:hover{filter:brightness(1.12); transform:translateY(-1px); box-shadow:0 10px 22px color-mix(in srgb,var(--accent) 34%, transparent)}
+.switch-btn:hover::after{left:130%}
+.switch-btn:active{transform:translateY(0) scale(.98)}
+.switch-btn svg{width:12px; height:12px}
+.switch-btn.reapply{background:rgba(255,255,255,.055); border:1px solid color-mix(in srgb,var(--accent) 42%, var(--line));
+  color:color-mix(in srgb,var(--accent) 72%, #fff); box-shadow:none}
+.switch-btn:disabled{opacity:.45; cursor:wait; transform:none; filter:none}
+
+footer{margin-top:auto; padding-top:2px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; color:var(--dim); font-size:10px}
+footer .foot-l{display:flex; align-items:center; gap:6px}
+footer svg{width:12px; height:12px; opacity:.75}
+.foot-r{display:flex; align-items:center; gap:8px}
+.ver-pill{padding:1px 7px; border-radius:999px; border:1px solid var(--line); background:rgba(15,23,42,.6); color:var(--muted); font-size:9.5px}
+
+/* ---------- overlays & modals ---------- */
+.overlay{position:fixed; inset:0; z-index:50; display:flex; align-items:center; justify-content:center; padding:18px;
+  background:rgba(2,6,16,.74); backdrop-filter:blur(12px); animation:fade .22s ease both}
+@keyframes fade{from{opacity:0}to{opacity:1}}
+.modal{width:min(500px,100%); max-height:92vh; overflow:auto; border-radius:24px; padding:22px 22px 18px;
+  background:linear-gradient(165deg,rgba(21,31,56,.97),rgba(7,11,23,.98)); border:1px solid var(--line2);
+  box-shadow:0 34px 90px rgba(0,0,0,.68), inset 0 1px 0 rgba(255,255,255,.06); position:relative;
+  animation:pop .3s cubic-bezier(.2,.85,.3,1.08) both}
+@keyframes pop{from{opacity:0; transform:scale(.93) translateY(10px)}to{opacity:1; transform:none}}
+.modal::before{content:""; position:absolute; inset:0; border-radius:inherit; pointer-events:none;
+  background:radial-gradient(420px 180px at 80% -10%, color-mix(in srgb,var(--accent,#6366f1) 20%, transparent), transparent 70%)}
+.modal > *{position:relative; z-index:1}
+.modal-close{position:absolute; top:13px; left:13px; width:29px; height:29px; border-radius:10px; border:1px solid var(--line);
+  background:rgba(255,255,255,.04); color:var(--muted); cursor:pointer; font-size:17px; line-height:1; display:grid; place-items:center; transition:.2s}
+.modal-close:hover{color:var(--text); background:rgba(255,255,255,.09); transform:rotate(90deg)}
+.confirm-icon{position:relative; width:54px; height:54px; border-radius:17px; display:grid; place-items:center; color:#fff;
+  background:linear-gradient(135deg,var(--accent,#6366f1),color-mix(in srgb,var(--accent,#6366f1) 45%, #0b1022));
+  box-shadow:0 12px 30px color-mix(in srgb,var(--accent,#6366f1) 36%, transparent), inset 0 1px 0 rgba(255,255,255,.3); margin-bottom:12px}
+.confirm-icon svg{width:27px; height:27px}
+.confirm-icon::after{content:""; position:absolute; inset:-5px; border-radius:21px; border:1px solid color-mix(in srgb,var(--accent,#6366f1) 45%, transparent); animation:aura 3s ease-out infinite}
+.modal h3{margin:0 0 3px; font-size:18px; font-weight:900; line-height:1.4}
+.modal h3 span{color:var(--accent,#a5b4fc)}
+.modal-sub{margin:0 0 12px; color:var(--muted); font-size:11.8px}
+.will-do{list-style:none; margin:0 0 16px; padding:0; display:flex; flex-direction:column; gap:7px}
+.will-do li{display:flex; align-items:flex-start; gap:9px; color:#cbd5e1; font-size:11.8px; line-height:1.55;
+  animation:stepIn .4s cubic-bezier(.2,.8,.25,1) both}
+.will-do li:nth-child(1){animation-delay:.04s}.will-do li:nth-child(2){animation-delay:.08s}.will-do li:nth-child(3){animation-delay:.12s}.will-do li:nth-child(4){animation-delay:.16s}.will-do li:nth-child(5){animation-delay:.2s}
+@keyframes stepIn{from{opacity:0; transform:translateX(-8px)}to{opacity:1; transform:none}}
+.will-do .num{width:19px; height:19px; border-radius:7px; flex:0 0 auto; display:grid; place-items:center; margin-top:1px;
+  font-size:9.5px; font-weight:900; color:#c7d2fe; background:rgba(99,102,241,.14); border:1px solid rgba(99,102,241,.26)}
+.will-do b{color:var(--text); font-weight:800}
+.modal-actions{display:flex; gap:8px; justify-content:flex-start; margin-top:14px}
+.btn{border:0; cursor:pointer; font-family:inherit; font-size:12.5px; font-weight:800; padding:9px 17px; border-radius:11px; transition:.2s;
+  display:inline-flex; align-items:center; gap:6px; justify-content:center}
+.btn svg{width:14px; height:14px}
+.btn.primary{position:relative; overflow:hidden; color:#fff; background:linear-gradient(135deg,var(--brand1),var(--brand2)); box-shadow:0 10px 26px rgba(99,102,241,.34)}
+.btn.primary::after{content:""; position:absolute; top:0; bottom:0; width:38%; left:-60%; transform:skewX(-20deg);
+  background:linear-gradient(90deg,transparent,rgba(255,255,255,.4),transparent); transition:left .6s ease}
+.btn.primary:hover{filter:brightness(1.1); transform:translateY(-1px)}
+.btn.primary:hover::after{left:130%}
+.btn.primary:active{transform:none}
+.btn.primary:disabled{opacity:.55; cursor:wait; filter:none; transform:none}
+.btn.ghost{color:var(--muted); background:rgba(255,255,255,.045); border:1px solid var(--line)}
+.btn.ghost:hover{color:var(--text); background:rgba(255,255,255,.085)}
+
+/* progress modal */
+.progress-modal{width:min(560px,100%)}
+.progress-head{display:flex; align-items:center; gap:14px; margin-bottom:13px}
+.ring-wrap{position:relative; width:56px; height:56px; flex:0 0 auto}
+.ring{width:56px; height:56px; transform:rotate(-90deg)}
+.ring circle{fill:none; stroke-width:4.5; stroke-linecap:round}
+.ring-bg{stroke:rgba(148,163,184,.16)}
+.ring-fg{stroke:var(--accent,#818cf8); stroke-dasharray:169.65; stroke-dashoffset:169.65; transition:stroke-dashoffset .55s cubic-bezier(.2,.8,.25,1), stroke .3s}
+.ring-pct{position:absolute; inset:0; display:grid; place-items:center; font-size:11.5px; font-weight:900; font-variant-numeric:tabular-nums; color:#e2e8f0}
+.progress-head h3{margin:0; font-size:17px; font-weight:900; line-height:1.35}
+.progress-head p{margin:2px 0 0; color:var(--muted); font-size:11.5px}
+.steps{list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:6px}
+.step{display:flex; align-items:flex-start; gap:9px; padding:8px 10px; border-radius:11px;
+  background:rgba(255,255,255,.026); border:1px solid transparent; transition:background .3s, border-color .3s; position:relative; overflow:hidden}
+.step.running{background:rgba(99,102,241,.09); border-color:rgba(99,102,241,.26)}
+.step.running::after{content:""; position:absolute; bottom:0; right:0; height:1.5px; width:100%;
+  background:linear-gradient(90deg,transparent,var(--accent,#818cf8),transparent); animation:scanline 1.3s linear infinite}
+@keyframes scanline{from{transform:translateX(100%)}to{transform:translateX(-100%)}}
+.step.done{background:rgba(16,185,129,.05)}
+.step.error{background:rgba(244,63,94,.08); border-color:rgba(251,113,133,.28)}
+.step.skipped{opacity:.72}
+.step-ico{width:20px; height:20px; border-radius:50%; flex:0 0 auto; display:grid; place-items:center; margin-top:2px;
+  border:1.5px solid rgba(148,163,184,.26); color:transparent; font-size:10px; font-weight:900; transition:.3s}
+.step.running .step-ico{border-color:var(--accent,#818cf8); border-top-color:transparent; animation:spin .75s linear infinite}
+.step.done .step-ico{border-color:rgba(52,211,153,.5); background:rgba(16,185,129,.16); color:#34d399}
+.step.done .step-ico::before{content:"✓"}
+.step.error .step-ico{border-color:rgba(251,113,133,.55); background:rgba(244,63,94,.16); color:#fb7185}
+.step.error .step-ico::before{content:"✕"}
+.step.skipped .step-ico{border-color:rgba(148,163,184,.3); color:#94a3b8}
+.step.skipped .step-ico::before{content:"–"}
+.step-body{flex:1; min-width:0}
+.step-title{font-size:11.8px; font-weight:800; color:#e2e8f0; line-height:1.45}
+.step.pending .step-title{color:var(--dim); font-weight:600}
+.step-detail{font-size:10.5px; color:var(--muted); margin-top:1px; line-height:1.5; word-break:break-word; overflow-wrap:anywhere}
+.step.error .step-detail{color:#fda4af}
+.progress-result{display:flex; align-items:flex-start; gap:11px; margin-top:12px; padding:11px 13px; border-radius:14px;
+  background:rgba(16,185,129,.09); border:1px solid rgba(52,211,153,.25); animation:pop .35s cubic-bezier(.2,.85,.3,1.1) both}
+.progress-result.error{background:rgba(244,63,94,.08); border-color:rgba(251,113,133,.28)}
+.result-icon{width:30px; height:30px; border-radius:50%; flex:0 0 auto; display:grid; place-items:center; font-weight:900; font-size:14px;
+  color:#34d399; background:rgba(16,185,129,.16); border:1px solid rgba(52,211,153,.35)}
+.progress-result.error .result-icon{color:#fb7185; background:rgba(244,63,94,.16); border-color:rgba(251,113,133,.35)}
+.progress-result h4{margin:0 0 1px; font-size:12.5px; font-weight:900}
+.progress-result p{margin:0; color:var(--muted); font-size:10.8px; line-height:1.55; overflow-wrap:anywhere}
+
+/* toasts */
+#toasts{position:fixed; bottom:16px; left:16px; z-index:80; display:flex; flex-direction:column; gap:7px}
+.toast{display:flex; align-items:center; gap:7px; padding:9px 13px; border-radius:12px; font-size:11.5px; color:var(--text);
+  background:rgba(10,16,32,.96); border:1px solid var(--line2); box-shadow:0 16px 40px rgba(0,0,0,.55); animation:pop .28s ease both; max-width:340px}
+.toast.bad{border-color:rgba(251,113,133,.4); color:#fecdd3}
+.toast svg{width:14px; height:14px; flex:0 0 auto}
+
+/* compact layout to fit standard laptop screens */
+.app{gap:8px; padding:10px 20px 8px}
+.hero{padding:12px 18px}
+.current-badge{width:50px; height:50px; border-radius:16px}
+.current-badge svg{width:25px; height:25px}
+.current-name{font-size:23px}
+.meta-row{margin-top:8px}
+.stat{padding:7px 10px}
+.grid{gap:10px}
+.p-card{padding:11px 12px 10px; gap:6px}
+.p-icon{width:38px; height:38px; border-radius:12px}
+.p-icon svg{width:20px; height:20px}
+.p-desc{font-size:10.5px; min-height:15px}
+.section-head p{font-size:11px}
+
+/* LTR layout adjustments (English UI) */
+.proxy-card{text-align:left}
+.modal-close{left:auto; right:13px}
+.set-eye{left:auto; right:5px}
+.set-input.key-input{padding-left:10px; padding-right:32px}
+.wire-path{text-align:left}
+.will-do li{animation-name:stepInLtr}
+@keyframes stepInLtr{from{opacity:0; transform:translateX(8px)}to{opacity:1; transform:none}}
+
+@media (max-width:980px){
+  .control-row{grid-template-columns:1fr}
+  .grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .hero-side{flex-basis:100%; grid-template-columns:1fr 1fr}
+}
+@media (max-width:640px){
+  .app{padding:12px}
+  .grid{grid-template-columns:1fr}
+  .current-name{font-size:22px}
+}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms !important; animation-iteration-count:1 !important; transition-duration:.01ms !important}
+}
+</style>
+</head>
+<body>
+<div class="bg" aria-hidden="true">
+  <canvas id="fx"></canvas>
+  <div class="aurora a1"></div><div class="aurora a2"></div><div class="aurora a3"></div>
+  <div class="grid-lines"></div>
+  <div class="noise"></div>
+  <div class="vignette"></div>
+</div>
+
+<main class="app">
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none"><path d="M7 9h9l-2-2 1.4-1.4L19.8 10l-4.4 4.4L14 13l2-2H7zm10 6H8l2 2-1.4 1.4L4.2 14l4.4-4.4L10 11l-2 2h9z" fill="#fff"/></svg>
+      </div>
+      <div>
+        <h1>Am-Kh Codex Switcher</h1>
+        <p>Provider switcher for Codex Desktop & Codex Terminal — Abdo Proxy / Exo Switch</p>
+      </div>
+    </div>
+    <div class="chips">
+      <div class="chip clock-chip">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        <b id="liveClock">--:--</b>
+      </div>
+      <div class="chip" id="chipProxy"><span class="dot"></span>Engine: <b id="chipProxyText">…</b></div>
+      <div class="chip" id="chipTarget"><span class="dot"></span>Codex: <b id="chipTargetText">…</b></div>
+      <button class="top-action primary" id="wireBtn" title="Detect and wire Codex on this machine">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2v6M15 2v6"/><path d="M6 8h12v3a6 6 0 0 1-6 6 6 6 0 0 1-6-6V8z"/><path d="M12 17v5"/></svg>
+        Wire Codex
+      </button>
+      <button class="top-action" id="keysBtn" title="API Keys & Custom Provider">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3 20 3M15 8l3 3M18 5l2 2"/></svg>
+        API Keys
+      </button>
+      <button class="icon-btn" id="refreshBtn" title="Refresh status" aria-label="Refresh status">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <section class="hero" id="hero" style="--accent:#6366f1">
+    <div class="hero-main">
+      <div class="eyebrow">
+        <svg class="spark" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l2.2 6.3L20.5 10l-6.3 2.2L12 18.5l-2.2-6.3L3.5 10l6.3-1.7L12 2z"/></svg>
+        Current Provider
+      </div>
+      <div class="current-row">
+        <div class="current-badge" id="currentBadge"></div>
+        <div>
+          <div class="current-name" id="currentName">Loading…</div>
+          <div class="current-url mono" dir="ltr" id="currentUrl">—</div>
+        </div>
+      </div>
+      <div class="meta-row">
+        <span class="meta-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7l8-4z"/></svg>Model <b id="currentModel">—</b></span>
+        <span class="meta-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>Effort <b id="currentEffort">—</b></span>
+        <span class="sync-pill ok" id="syncPill">In sync ✓</span>
+      </div>
+    </div>
+    <div class="hero-side">
+      <div class="stat">
+        <div class="stat-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg></div>
+        <div class="stat-body"><span>Proxy Mode</span><b id="abdoMode">—</b><small id="abdoHost">—</small></div>
+      </div>
+      <div class="stat">
+        <div class="stat-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="13" rx="2.5"/><path d="M8 21h8M12 17v4"/></svg></div>
+        <div class="stat-body"><span>Codex Target</span><b id="targetName">—</b><small id="targetSub">—</small></div>
+      </div>
+      <div class="last-op" id="lastOp"><span class="lo-dot"></span><span id="lastOpText">No switches yet</span></div>
+    </div>
+  </section>
+
+  <div class="sync-warning hidden" id="syncWarning">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
+    <span id="syncWarningText"></span>
+  </div>
+
+  <div class="control-row">
+    <section class="proxy-panel" aria-label="Select proxy engine">
+      <div class="proxy-head">
+        <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7l8-4z"/></svg>Proxy Engine</h2>
+        <p>Only one runs at a time — switching stops the other</p>
+      </div>
+      <div class="proxy-grid" id="proxyGrid">
+        <button class="proxy-card" type="button" data-proxy="abdo" style="--pa:#f59e0b">
+          <div class="proxy-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2v6M15 2v6"/><path d="M6 8h12v3a6 6 0 0 1-6 6 6 6 0 0 1-6-6V8z"/><path d="M12 17v5"/></svg></div>
+          <div class="proxy-info">
+            <div class="proxy-name">Abdo Proxy <span class="proxy-tag">Node.js</span></div>
+            <div class="proxy-sub" dir="ltr">127.0.0.1:8787 • No failover</div>
+          </div>
+          <div class="proxy-side">
+            <span class="proxy-status"><span class="pdot"></span><span class="pst-text">—</span></span>
+            <span class="proxy-active-badge">Active</span>
+            <span class="proxy-warn-badge">Failover ON!</span>
+          </div>
+        </button>
+        <button class="proxy-card" type="button" data-proxy="exo" style="--pa:#a855f7">
+          <div class="proxy-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" opacity=".35"/><path d="M13 4 7.5 12.5H12L11 20l5.5-8.5H12L13 4z" fill="currentColor" stroke="none"/></svg></div>
+          <div class="proxy-info">
+            <div class="proxy-name">Exo Switch <span class="proxy-tag">Rust</span></div>
+            <div class="proxy-sub" dir="ltr">127.0.0.1:8791 • Failover disabled</div>
+          </div>
+          <div class="proxy-side">
+            <span class="proxy-status"><span class="pdot"></span><span class="pst-text">—</span></span>
+            <span class="proxy-active-badge">Active</span>
+            <span class="proxy-warn-badge">Failover ON!</span>
+          </div>
+        </button>
+      </div>
+    </section>
+
+    <section class="proxy-panel target-panel" aria-label="Select Codex target">
+      <div class="proxy-head">
+        <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="13" rx="2.5"/><path d="M8 21h8M12 17v4"/></svg>Codex Target</h2>
+        <p>Desktop or Terminal — same config</p>
+      </div>
+      <div class="proxy-grid" id="targetGrid">
+        <button class="proxy-card target-card" type="button" data-target="desktop" style="--pa:#22d3ee">
+          <div class="proxy-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="13" rx="2.5"/><path d="M8 21h8M12 17v4"/></svg></div>
+          <div class="proxy-info">
+            <div class="proxy-name">Codex Desktop <span class="proxy-tag">App</span></div>
+            <div class="proxy-sub">Official desktop app</div>
+          </div>
+          <div class="proxy-side">
+            <span class="proxy-status"><span class="pdot"></span><span class="tst-text">—</span></span>
+            <span class="proxy-active-badge">Active</span>
+            <span class="proxy-warn-badge">Not installed</span>
+          </div>
+        </button>
+        <button class="proxy-card target-card" type="button" data-target="terminal" style="--pa:#34d399">
+          <div class="proxy-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="16" rx="2.5"/><path d="M7 9l3 3-3 3M12.5 15H17"/></svg></div>
+          <div class="proxy-info">
+            <div class="proxy-name">Codex Terminal <span class="proxy-tag">CLI</span></div>
+            <div class="proxy-sub">codex CLI • same config.toml</div>
+          </div>
+          <div class="proxy-side">
+            <span class="proxy-status"><span class="pdot"></span><span class="tst-text">—</span></span>
+            <span class="proxy-active-badge">Active</span>
+            <span class="proxy-warn-badge">Not installed</span>
+          </div>
+        </button>
+      </div>
+    </section>
+  </div>
+
+  <div class="section-head">
+    <div>
+      <h2>Choose Provider <span class="count-pill" id="providerCount">—</span></h2>
+      <p id="sectionSub">Click any provider to switch Codex and the selected proxy automatically</p>
+    </div>
+    <div class="legend">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+      Only one proxy runs • No failover
+    </div>
+  </div>
+
+  <section class="grid" id="providerGrid" aria-live="polite"></section>
+
+  <footer>
+    <div class="foot-l">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+      <span>Restarts the selected Codex target • Only one proxy runs • Failover disabled</span>
+    </div>
+    <div class="foot-r">
+      <span id="footTime"></span>
+      <span class="ver-pill">v1.0.0</span>
+    </div>
+  </footer>
+</main>
+
+<!-- Confirm modal -->
+<div class="overlay hidden" id="confirmOverlay">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+    <button class="modal-close" id="confirmClose" aria-label="Close">×</button>
+    <div class="confirm-icon" id="confirmIcon"></div>
+    <h3 id="confirmTitle">Switch to <span id="confirmName"></span>?</h3>
+    <p class="modal-sub" id="confirmSub">The following steps will run automatically:</p>
+    <ul class="will-do" id="willDoList"></ul>
+    <div class="modal-actions">
+      <button class="btn primary" id="confirmBtn">Confirm Switch
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+      </button>
+      <button class="btn ghost" id="cancelBtn">Cancel</button>
+    </div>
+  </div>
+</div>
+
+<!-- Settings / keys modal -->
+<div class="overlay hidden" id="settingsOverlay">
+  <div class="modal settings-modal" role="dialog" aria-modal="true">
+    <button class="modal-close" id="settingsClose" aria-label="Close">×</button>
+    <div class="confirm-icon" style="--accent:#0ea5e9">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3 20 3M15 8l3 3M18 5l2 2"/></svg>
+    </div>
+    <h3>API Keys & Custom Provider</h3>
+    <p class="modal-sub">Add API keys for your providers. All keys are stored locally on your machine only and are never uploaded anywhere.</p>
+    <div class="settings-list" id="settingsList"></div>
+    <p class="set-note">Custom Provider: enter a name, Base URL (e.g. https://api.example.com/v1), model and API key. It will appear as an extra card and works with both Abdo Proxy and Exo Switch.</p>
+    <div class="modal-actions">
+      <button class="btn primary" id="settingsSaveBtn">Save Settings</button>
+      <button class="btn ghost" id="settingsCancelBtn">Cancel</button>
+    </div>
+  </div>
+</div>
+
+<!-- Wire Codex modal -->
+<div class="overlay hidden" id="wireOverlay">
+  <div class="modal wire-modal" role="dialog" aria-modal="true">
+    <button class="modal-close" id="wireClose" aria-label="Close">×</button>
+    <div class="confirm-icon" style="--accent:#0ea5e9">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2v6M15 2v6"/><path d="M6 8h12v3a6 6 0 0 1-6 6 6 6 0 0 1-6-6V8z"/><path d="M12 17v5"/></svg>
+    </div>
+    <h3>Wire Codex</h3>
+    <p class="modal-sub">Detect installed Codex apps (Desktop and Terminal) and wire them to this tool automatically.</p>
+    <div id="wireDetection"></div>
+    <div id="wireResult" class="wire-result hidden"></div>
+    <div class="modal-actions">
+      <button class="btn primary" id="wireRunBtn">Wire Codex Now</button>
+      <button class="btn ghost" id="wireDoneBtn">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- Progress modal -->
+<div class="overlay hidden" id="progressOverlay">
+  <div class="modal progress-modal" role="dialog" aria-modal="true">
+    <div class="progress-head">
+      <div class="ring-wrap">
+        <svg class="ring" viewBox="0 0 64 64">
+          <circle class="ring-bg" cx="32" cy="32" r="27"/>
+          <circle class="ring-fg" id="ringFg" cx="32" cy="32" r="27"/>
+        </svg>
+        <div class="ring-pct" id="ringPct">0%</div>
+      </div>
+      <div>
+        <h3 id="progressTitle">Switching…</h3>
+        <p id="progressSub">Do not close this window — this takes about 10–25 seconds</p>
+      </div>
+    </div>
+    <ol class="steps" id="stepsList"></ol>
+    <div class="progress-result hidden" id="progressResult">
+      <div class="result-icon" id="resultIcon">✓</div>
+      <div>
+        <h4 id="resultTitle">Switch Completed</h4>
+        <p id="resultDetail"></p>
+      </div>
+    </div>
+    <div class="modal-actions hidden" id="progressActions">
+      <button class="btn primary" id="doneBtn">Done</button>
+    </div>
+  </div>
+</div>
+
+<div id="toasts"></div>
+<canvas id="confetti" class="hidden" style="position:fixed;inset:0;z-index:70;pointer-events:none"></canvas>
+
+<script>
+(function(){
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const state = { status:null, busy:false, selected:null, jobId:null, pollTimer:null, statusLoading:false, cards:{}, gridSig:"", heroMode:null, heroIconSig:"", lastOpSig:"", fullProviders:null, settingsFocus:null };
+
+  const ICONS = {
+    "12zx": '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M13.2 2 4.4 13.4h6.1L9.8 22l9-11.8h-6.3L13.2 2z"/></svg>',
+    "xingchi": '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 1.8l2.6 7 7.1 2.6-7.1 2.6-2.6 7-2.6-7-7.1-2.6 7.1-2.6L12 1.8z"/><circle cx="19.2" cy="4.8" r="1.3" opacity=".7"/></svg>',
+    "omniai": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/><ellipse cx="12" cy="12" rx="9.4" ry="4.1" transform="rotate(35 12 12)"/><ellipse cx="12" cy="12" rx="9.4" ry="4.1" transform="rotate(-35 12 12)"/></svg>',
+    "chatflowsai": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5h16a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 20 16.5h-7l-4.2 3.2v-3.2H4A1.5 1.5 0 0 1 2.5 15V7A1.5 1.5 0 0 1 4 5.5z"/><path d="M7 9.5h10M7 12.5h6"/></svg>',
+    "turborouter": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 16.5a8.5 8.5 0 1 1 15 0"/><path d="M12 14l4-5"/><circle cx="12" cy="14" r="1.6" fill="currentColor" stroke="none"/><path d="M7 19.5h10"/></svg>',
+    "custom": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.6" opacity=".35"/><path d="M12 7.5v9M7.5 12h9"/></svg>',
+    "default": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 9h9l-2-2 1.4-1.4L19.8 10l-4.4 4.4L14 13l2-2H7zm10 6H8l2 2-1.4 1.4L4.2 14l4.4-4.4L10 11l-2 2h9z"/></svg>'
+  };
+  function iconFor(mode){ return ICONS[mode] || ICONS.default; }
+  const PROXY_ICONS = {
+    abdo: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2v6M15 2v6"/><path d="M6 8h12v3a6 6 0 0 1-6 6 6 6 0 0 1-6-6V8z"/><path d="M12 17v5"/></svg>',
+    exo: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" opacity=".35"/><path d="M13 4 7.5 12.5H12L11 20l5.5-8.5H12L13 4z" fill="currentColor" stroke="none"/></svg>'
+  };
+  function proxyIconFor(proxy){ return PROXY_ICONS[proxy] || PROXY_ICONS.abdo; }
+  function proxyLabelOf(proxy, s){
+    const meta = (s && s.proxy && s.proxy.meta) || {};
+    return (meta[proxy] && meta[proxy].label) || (proxy === "exo" ? "Exo Switch" : "Abdo Proxy");
+  }
+  function esc(v){
+    return String(v == null ? "" : v).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  }
+  function setText(el, text){
+    if(!el) return;
+    text = String(text == null ? "" : text);
+    if(el.textContent !== text) el.textContent = text;
+  }
+  function setHTML(el, html){
+    if(!el) return;
+    if(el.dataset.sig !== html){ el.innerHTML = html; el.dataset.sig = html; }
+  }
+  function hexToRgb(hex){
+    const h = String(hex || "#818cf8").replace("#","");
+    const n = parseInt(h.length === 3 ? h.split("").map(c=>c+c).join("") : h, 16);
+    return ((n>>16)&255) + "," + ((n>>8)&255) + "," + (n&255);
+  }
+  function toast(msg, bad){
+    const t = document.createElement("div");
+    t.className = "toast" + (bad ? " bad" : "");
+    t.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg><span></span>';
+    t.querySelector("span").textContent = msg;
+    $("toasts").appendChild(t);
+    setTimeout(() => { t.style.opacity = "0"; t.style.transform = "translateY(6px)"; t.style.transition = ".3s"; setTimeout(() => t.remove(), 340); }, 3600);
+  }
+  function fmtTime(iso){
+    if(!iso) return "";
+    try {
+      const d = new Date(String(iso).replace(" ", "T"));
+      if(isNaN(d)) return iso;
+      return d.toLocaleTimeString("ar-EG", {hour:"2-digit", minute:"2-digit"});
+    } catch(e){ return iso; }
+  }
+  async function api(path, opts){
+    const res = await fetch(path, Object.assign({cache:"no-store"}, opts || {}));
+    const data = await res.json().catch(() => ({}));
+    if(!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+    return data;
+  }
+
+  // live clock
+  function tickClock(){
+    try { setText($("liveClock"), new Date().toLocaleTimeString("ar-EG", {hour:"2-digit", minute:"2-digit"})); } catch(e){}
+  }
+  tickClock(); setInterval(tickClock, 1000);
+
+  // ---------- particle canvas ----------
+  (function stars(){
+    const cv = $("fx"); if(!cv) return;
+    const ctx = cv.getContext("2d");
+    const palette = [[129,140,248],[34,211,238],[167,139,250],[255,255,255]];
+    let w=0,h=0,dpr=1,parts=[],raf=null;
+    const reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    function resize(){
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      w = window.innerWidth; h = window.innerHeight;
+      cv.width = Math.floor(w*dpr); cv.height = Math.floor(h*dpr);
+      cv.style.width = w+"px"; cv.style.height = h+"px";
+      ctx.setTransform(dpr,0,0,dpr,0,0);
+      const count = Math.min(70, Math.max(28, Math.round(w*h/26000)));
+      parts = Array.from({length:count}, () => {
+        const c = palette[Math.floor(Math.random()*palette.length)];
+        return { x:Math.random()*w, y:Math.random()*h, r:0.5+Math.random()*1.5, a:0.12+Math.random()*0.45,
+          vx:(Math.random()-.5)*0.09, vy:-0.05-Math.random()*0.16, tw:Math.random()*Math.PI*2, ts:0.008+Math.random()*0.02, c };
+      });
+    }
+    function frame(t){
+      ctx.clearRect(0,0,w,h);
+      for(const p of parts){
+        p.x += p.vx; p.y += p.vy; p.tw += p.ts;
+        if(p.y < -8){ p.y = h+8; p.x = Math.random()*w; }
+        if(p.x < -8) p.x = w+8; else if(p.x > w+8) p.x = -8;
+        const alpha = p.a * (0.55 + 0.45*Math.sin(p.tw));
+        ctx.beginPath(); ctx.arc(p.x,p.y,p.r,0,Math.PI*2);
+        ctx.fillStyle = `rgba(${p.c[0]},${p.c[1]},${p.c[2]},${alpha.toFixed(3)})`;
+        ctx.fill();
+        if(p.r > 1.25){
+          ctx.beginPath(); ctx.arc(p.x,p.y,p.r*4.5,0,Math.PI*2);
+          ctx.fillStyle = `rgba(${p.c[0]},${p.c[1]},${p.c[2]},${(alpha*0.09).toFixed(3)})`;
+          ctx.fill();
+        }
+      }
+      raf = requestAnimationFrame(frame);
+    }
+    resize(); window.addEventListener("resize", resize);
+    if(!reduce){ raf = requestAnimationFrame(frame); }
+    else { frame(0); cancelAnimationFrame(raf); }
+  })();
+
+  // ---------- render status ----------
+  function targetLabel(t){ return t === "terminal" ? "Codex Terminal" : "Codex Desktop"; }
+  function targetIcon(t){
+    return t === "terminal"
+      ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="16" rx="2.5"/><path d="M7 9l3 3-3 3M12.5 15H17"/></svg>'
+      : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="13" rx="2.5"/><path d="M8 21h8M12 17v4"/></svg>';
+  }
+  function updateChips(s){
+    const proxy = s.proxy;
+    const pInfo = proxy[proxy.active] || {};
+    const running = !!pInfo.running;
+    const chipP = $("chipProxy");
+    chipP.className = "chip " + (running ? "ok" : "warn");
+    setText($("chipProxyText"), proxy.activeLabel + " • " + (running ? "Connected" : "Disconnected"));
+    const target = s.target || {};
+    const tInfo = (target.selected === "terminal" ? target.terminal : target.desktop) || {};
+    const chipT = $("chipTarget");
+    chipT.className = "chip " + (tInfo.installed ? (tInfo.running ? "ok" : "") : "bad");
+    setText($("chipTargetText"), targetLabel(target.selected) + " • " + (!tInfo.installed ? "Not installed" : (tInfo.running ? "Running" : "Ready")));
+  }
+
+  function updateProxyCards(s){
+    const proxy = s.proxy;
+    document.querySelectorAll(".proxy-card[data-proxy]").forEach(card => {
+      const id = card.dataset.proxy;
+      const info = proxy[id] || {};
+      const isActive = proxy.active === id;
+      const running = !!info.running;
+      card.classList.toggle("active", isActive);
+      card.classList.toggle("running", running);
+      card.classList.toggle("active-badge-on", isActive);
+      const failWarn = id === "exo" && running && info.autoFailover !== false;
+      card.classList.toggle("failover-warn", failWarn);
+      const iconEl = card.querySelector(".proxy-ico");
+      if(iconEl && !iconEl.dataset.built){ iconEl.innerHTML = proxyIconFor(id); iconEl.dataset.built = "1"; }
+      setText(card.querySelector(".pst-text"), running ? "Running" : "Stopped");
+      card.disabled = state.busy;
+    });
+  }
+
+  function updateTargetCards(s){
+    const target = s.target || {};
+    document.querySelectorAll(".target-card[data-target]").forEach(card => {
+      const id = card.dataset.target;
+      const info = id === "terminal" ? target.terminal : target.desktop;
+      const isActive = target.selected === id;
+      const installed = !!(info && info.installed);
+      const running = !!(info && info.running);
+      card.classList.toggle("active", isActive);
+      card.classList.toggle("running", running);
+      card.classList.toggle("active-badge-on", isActive);
+      card.classList.toggle("not-installed", !installed);
+      setText(card.querySelector(".tst-text"), !installed ? "Not installed" : (running ? "Running" : "Ready"));
+      card.disabled = state.busy;
+    });
+  }
+
+  function updateHero(s){
+    const proxy = s.proxy;
+    const target = s.target || { selected: "desktop", desktop: {}, terminal: {} };
+    const active = s.providers.find(p => p.isActive) || s.providers.find(p => p.activeAbdo) || s.providers.find(p => p.activeExo) || s.providers[0];
+    const hero = $("hero");
+    if(active){
+      const heroSig = [active.mode, active.accent, s.desktop.baseUrl || ""].join("|");
+      if(state.heroMode !== heroSig){
+        state.heroMode = heroSig;
+        hero.style.setProperty("--accent", active.accent);
+        $("currentBadge").innerHTML = iconFor(active.mode);
+        $("currentBadge").style.setProperty("--accent", active.accent);
+        setText($("currentName"), active.label);
+        setText($("currentUrl"), s.desktop.baseUrl || active.baseUrl || "—");
+      }
+    }
+    setText($("currentModel"), s.desktop.model || (active ? active.model : "—"));
+    setText($("currentEffort"), s.desktop.effort || "—");
+    const pInfo = proxy[proxy.active] || {};
+    const proxyRunning = !!pInfo.running;
+    const syncPill = $("syncPill");
+    if(proxyRunning){
+      syncPill.className = "sync-pill " + (s.synced ? "ok" : "bad");
+      if(!s.synced && proxy.active === "exo" && proxy.exo.autoFailover !== false) setText(syncPill, "Failover ON!");
+      else setText(syncPill, s.synced ? "In sync ✓" : "Out of sync!");
+    } else {
+      syncPill.className = "sync-pill ok";
+      setText(syncPill, "Ready to start");
+    }
+    const mode = proxy.active === "exo" ? proxy.exo.mode : proxy.abdo.mode;
+    setText($("abdoMode"), (mode || "—") + (proxyRunning ? "" : " (stopped)"));
+    try {
+      const host = pInfo.upstream ? new URL(pInfo.upstream).host : "—";
+      setText($("abdoHost"), proxy.activeLabel + " • " + host);
+    } catch(e){ setText($("abdoHost"), proxy.activeLabel + " • " + (pInfo.upstream || "—")); }
+    const tInfo = target.selected === "terminal" ? target.terminal : target.desktop;
+    setText($("targetName"), targetLabel(target.selected));
+    let tSub = "Not installed — click Wire Codex";
+    if(tInfo && tInfo.installed){
+      tSub = (tInfo.running ? "Running" : "Ready") + " • " + (s.desktop.model || "—");
+    }
+    setText($("targetSub"), tSub);
+    const sw = $("syncWarning");
+    if(!s.synced){
+      sw.classList.remove("hidden");
+      if(proxy.active === "exo" && proxy.exo.running && proxy.exo.autoFailover !== false){
+        setText($("syncWarningText"), "Exo Switch is running with Failover ON! Click Exo Switch or re-apply a provider to disable failover immediately.");
+      } else if(s.envMatches === false){
+        setText($("syncWarningText"), "The env_key setting in config.toml was changed (e.g. by Exo Wire) — re-apply a provider to repair it and restart Codex.");
+      } else {
+        const pMode = proxy.active === "exo" ? proxy.exo.mode : proxy.abdo.mode;
+        setText($("syncWarningText"), "Out of sync: Codex is on " + (s.desktop.activeProvider || "—") + " while " + proxy.activeLabel + " is on " + (pMode || "—") + ". Choose the right provider or proxy to re-sync.");
+      }
+    } else {
+      sw.classList.add("hidden");
+    }
+    const lo = $("lastOp");
+    if(s.lastSwitch){
+      const l = s.lastSwitch;
+      const html = "Last switch: <b>" + esc(l.label || l.mode) + "</b>" + (l.proxyLabel ? " via " + esc(l.proxyLabel) : "") + (l.targetLabel ? " • " + esc(l.targetLabel) : "") + " • " + esc(fmtTime(l.at)) + (l.ok === false ? ' • <span style="color:#fda4af">failed</span>' : "");
+      if(state.lastOpSig !== html){ $("lastOpText").innerHTML = html; state.lastOpSig = html; }
+      lo.classList.toggle("fail", l.ok === false);
+    } else {
+      if(state.lastOpSig !== ""){ setText($("lastOpText"), "No switches yet"); state.lastOpSig = ""; }
+      lo.classList.remove("fail");
+    }
+    setText($("providerCount"), (s.providers.length + " providers"));
+    setText($("sectionSub"), "Switching via " + proxy.activeLabel + " to " + targetLabel(target.selected) + " — only one proxy runs");
+    setText($("footTime"), "Updated " + fmtTime(s.time));
+  }
+
+  // ---------- persistent provider cards (no flicker) ----------
+  const KEY_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3 20 3M15 8l3 3M18 5l2 2"/></svg>';
+  const EYE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="2.6"/></svg>';
+
+  function buildCards(providers){
+    const grid = $("providerGrid");
+    grid.innerHTML = "";
+    state.cards = {};
+    providers.forEach((p, idx) => {
+      const card = document.createElement("article");
+      card.className = "p-card" + (p.custom ? " custom-card" : "");
+      card.dataset.mode = p.mode;
+      card.style.setProperty("--accent", p.accent);
+      card.style.animationDelay = (idx * 45) + "ms";
+      card.innerHTML =
+        '<div class="p-top">' +
+          '<div class="p-icon">' + iconFor(p.mode) + '</div>' +
+          '<div class="p-title"><h3>' + esc(p.label) + '</h3><div class="p-host mono" dir="ltr">' + esc(p.host) + '</div></div>' +
+          '<span class="badge"></span>' +
+        '</div>' +
+        '<p class="p-desc">' + esc(p.desc) + '</p>' +
+        '<div class="p-tags"><span class="tag mono" dir="ltr">' + esc(p.model) + '</span><span class="tag">Responses API</span><span class="tag key-tag"></span></div>' +
+        '<div class="p-foot">' +
+          '<div class="p-state"><span class="st-dot"></span><span class="st-text"></span></div>' +
+          '<div class="p-foot-actions">' +
+            '<button class="key-btn" type="button" title="Configure key">' + KEY_SVG + '</button>' +
+            '<button class="switch-btn" type="button"><span class="btn-label"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>' +
+          '</div>' +
+        '</div>';
+      const latest = () => (state.status && state.status.providers.find(x => x.mode === p.mode)) || p;
+      const open = () => {
+        if(state.busy) return;
+        const cur = latest();
+        if(!cur.configured){ openSettings(cur.mode); return; }
+        openProviderConfirm(cur);
+      };
+      card.querySelector(".switch-btn").addEventListener("click", (e) => { e.stopPropagation(); open(); });
+      card.querySelector(".key-btn").addEventListener("click", (e) => { e.stopPropagation(); if(!state.busy) openSettings(p.mode); });
+      card.addEventListener("click", open);
+      card.addEventListener("pointermove", (e) => {
+        const r = card.getBoundingClientRect();
+        card.style.setProperty("--mx", ((e.clientX - r.left) / r.width * 100).toFixed(1) + "%");
+        card.style.setProperty("--my", ((e.clientY - r.top) / r.height * 100).toFixed(1) + "%");
+      });
+      card.addEventListener("pointerleave", () => {
+        card.style.setProperty("--mx", "50%"); card.style.setProperty("--my", "0%");
+      });
+      grid.appendChild(card);
+      state.cards[p.mode] = card;
+    });
+  }
+
+  function updateCards(providers){
+    const sig = providers.map(p => [p.mode,p.label,p.host,p.baseUrl,p.model,p.accent,p.badge,p.hasKey,p.configured,p.custom].join("~")).join("|");
+    if(sig !== state.gridSig || !Object.keys(state.cards).length){
+      state.gridSig = sig;
+      buildCards(providers);
+    }
+    providers.forEach(p => {
+      const card = state.cards[p.mode];
+      if(!card) return;
+      card.style.setProperty("--accent", p.accent);
+      card.classList.toggle("custom-card", !!p.custom);
+      const proxy = state.status ? state.status.proxy : null;
+      const pLabel = proxy ? proxy.activeLabel : "Proxy";
+      const anyPartial = p.activeDesktop || p.activeAbdo || p.activeExo;
+      card.classList.toggle("active", !!p.isActive);
+      card.classList.toggle("partial", !p.isActive && anyPartial);
+      const badge = card.querySelector(".badge");
+      let badgeHTML = "", badgeCls = "badge";
+      if(p.isActive){ badgeHTML = '<span class="bdot"></span>Active'; badgeCls += " show"; }
+      else if(p.activeDesktop){ badgeHTML = "In Codex only"; badgeCls += " show warn-badge"; }
+      else if(proxy && proxy.active === "exo" && p.activeExo){ badgeHTML = "In Exo only"; badgeCls += " show warn-badge"; }
+      else if(p.activeAbdo){ badgeHTML = "In Abdo only"; badgeCls += " show warn-badge"; }
+      else if(p.custom && p.configured){ badgeHTML = "Custom"; badgeCls += " show"; }
+      setHTML(badge, badgeHTML);
+      if(badge.className !== badgeCls) badge.className = badgeCls;
+      const keyTag = card.querySelector(".key-tag");
+      if(p.hasKey){
+        keyTag.className = "tag key-tag ok";
+        setText(keyTag, "API key set ✓");
+      } else {
+        keyTag.className = "tag key-tag warn";
+        setText(keyTag, p.custom ? "Add URL & key" : "No API key");
+      }
+      const st = card.querySelector(".p-state");
+      let stCls = "p-state", stText = p.configured ? "Ready to switch" : (p.custom ? "Needs setup" : "Needs API key");
+      if(p.isActive){ stCls += " ok"; stText = "Active via " + pLabel; }
+      else if(anyPartial){ stCls += " part"; stText = "Partially active"; }
+      else if(!p.configured){ stCls += " part"; }
+      if(st.className !== stCls) st.className = stCls;
+      setText(st.querySelector(".st-text"), stText);
+      const btn = card.querySelector(".switch-btn");
+      let label;
+      if(!p.configured) label = p.custom ? "Configure Provider" : "Add API Key";
+      else if(p.isActive) label = "Re-apply";
+      else label = "Switch Here";
+      setText(btn.querySelector(".btn-label"), label);
+      btn.classList.toggle("reapply", !!p.isActive || !p.configured);
+      if(btn.disabled !== state.busy) btn.disabled = state.busy;
+      const kb = card.querySelector(".key-btn");
+      if(kb) kb.disabled = state.busy;
+    });
+  }
+
+  function renderStatus(s){
+    state.status = s;
+    updateChips(s);
+    updateProxyCards(s);
+    updateTargetCards(s);
+    updateHero(s);
+    updateCards(s.providers);
+  }
+
+  async function refreshStatus(showSpin){
+    if(state.statusLoading) return;
+    state.statusLoading = true;
+    if(showSpin) $("refreshBtn").classList.add("spinning");
+    try {
+      const s = await api("/api/status");
+      renderStatus(s);
+    } catch(e){
+      if(showSpin) toast("Could not refresh status: " + e.message, true);
+    } finally {
+      state.statusLoading = false;
+      $("refreshBtn").classList.remove("spinning");
+    }
+  }
+
+  // ---------- confirm modal ----------
+  function openProviderConfirm(p){
+    if(state.busy || !state.status) return;
+    const s = state.status;
+    const proxy = s.proxy.active;
+    const pLabel = s.proxy.activeLabel;
+    const target = s.target.selected;
+    const tLabel = targetLabel(target);
+    const other = proxy === "exo" ? "Abdo Proxy" : "Exo Switch";
+    const proxyUrl = proxy === "exo" ? p.exoUrl : p.abdoUrl;
+    const items = [
+      "Back up <b>config.toml</b> and proxy settings",
+      "Update <b>" + esc(tLabel) + "</b>: provider <b>" + esc(p.desktopKey) + '</b> → <b class="mono" dir="ltr">' + esc(proxyUrl) + "</b>",
+      "Stop <b>" + esc(other) + "</b> completely if running (only one proxy may run)",
+      "Start/configure <b>" + esc(pLabel) + "</b> on mode <b>" + esc(p.mode) + "</b> — no failover",
+      target === "desktop"
+        ? "Close Codex Desktop, relaunch it from the official app and verify sync"
+        : "Open a new <b>Codex Terminal (CLI)</b> window and verify sync",
+    ];
+    openConfirmModal({
+      kind: "provider", proxy, mode: p.mode, target, accent: p.accent, icon: iconFor(p.mode),
+      titleName: p.label, sub: "via " + pLabel + " • " + tLabel, items,
+    });
+  }
+
+  function openProxyConfirm(proxyId){
+    if(state.busy || !state.status) return;
+    const s = state.status;
+    const meta = (s.proxy.meta && s.proxy.meta[proxyId]) || {};
+    const label = meta.label || proxyLabelOf(proxyId, s);
+    const accent = meta.accent || (proxyId === "exo" ? "#a855f7" : "#f59e0b");
+    const other = proxyId === "exo" ? "Abdo Proxy" : "Exo Switch";
+    const target = s.target.selected;
+    const tLabel = targetLabel(target);
+    const activeProv = s.providers.find(p => p.mode === s.desktop.activeMode) || s.providers.find(p => p.isActive) || s.providers.find(p => p.configured) || s.providers[0];
+    const mode = activeProv ? activeProv.mode : s.desktop.activeMode;
+    const labelProv = activeProv ? activeProv.label : mode;
+    const route = activeProv ? (proxyId === "exo" ? activeProv.exoUrl : activeProv.abdoUrl) : "";
+    const items = [
+      "Back up <b>config.toml</b> and proxy settings",
+      "Stop <b>" + esc(other) + "</b> completely and free its port",
+      "Start <b>" + esc(label) + "</b> and configure it for provider <b>" + esc(labelProv) + "</b> (" + esc(mode) + ") — no failover",
+      'Update <b>' + esc(tLabel) + '</b> to connect to <b class="mono" dir="ltr">' + esc(route) + "</b>",
+      target === "desktop"
+        ? "Close Codex Desktop, relaunch it and verify sync"
+        : "Open a new Codex Terminal (CLI) window and verify sync",
+    ];
+    openConfirmModal({
+      kind: "proxy", proxy: proxyId, mode, target, accent, icon: proxyIconFor(proxyId),
+      titleName: label, sub: "Current Provider: " + labelProv + " (" + mode + ") • " + tLabel, items,
+    });
+  }
+
+  function openTargetConfirm(targetId){
+    if(state.busy || !state.status) return;
+    const s = state.status;
+    const info = targetId === "terminal" ? s.target.terminal : s.target.desktop;
+    if(!info || !info.installed){ openWire(); return; }
+    const label = targetLabel(targetId);
+    const accent = targetId === "terminal" ? "#34d399" : "#22d3ee";
+    const proxy = s.proxy.active;
+    const pLabel = s.proxy.activeLabel;
+    const activeProv = s.providers.find(p => p.mode === s.desktop.activeMode) || s.providers.find(p => p.isActive) || s.providers.find(p => p.configured) || s.providers[0];
+    const mode = activeProv ? activeProv.mode : s.desktop.activeMode;
+    const labelProv = activeProv ? activeProv.label : mode;
+    const items = [
+      "Back up <b>config.toml</b> and proxy settings",
+      "Update Codex settings for provider <b>" + esc(labelProv) + "</b> (" + esc(mode) + ")",
+      "Ensure <b>" + esc(pLabel) + "</b> is running in the correct mode — no failover",
+      targetId === "desktop"
+        ? "Close Codex Desktop (if open) and relaunch it"
+        : "Open a new <b>Codex Terminal (CLI)</b> window with the same config",
+      "Verify launch and sync automatically",
+    ];
+    openConfirmModal({
+      kind: "target", proxy, mode, target: targetId, accent, icon: targetIcon(targetId),
+      titleName: label, sub: "Current Provider: " + labelProv + " via " + pLabel, items,
+    });
+  }
+
+  function openConfirmModal(opts){
+    state.selected = opts;
+    const overlay = $("confirmOverlay");
+    overlay.querySelector(".modal").style.setProperty("--accent", opts.accent);
+    const ic = $("confirmIcon");
+    ic.style.setProperty("--accent", opts.accent);
+    ic.innerHTML = opts.icon;
+    const nameEl = $("confirmName");
+    nameEl.textContent = opts.titleName;
+    nameEl.style.color = opts.accent;
+    setText($("confirmSub"), "Switch to " + opts.titleName + " — " + opts.sub);
+    const nums = ["1","2","3","4","5","6"];
+    $("willDoList").innerHTML = opts.items.map((html, i) =>
+      '<li><span class="num">' + (nums[i] || (i+1)) + "</span><span>" + html + "</span></li>"
+    ).join("");
+    overlay.classList.remove("hidden");
+  }
+
+  function closeConfirm(){ $("confirmOverlay").classList.add("hidden"); state.selected = null; }
+  $("confirmClose").addEventListener("click", closeConfirm);
+  $("cancelBtn").addEventListener("click", closeConfirm);
+  $("confirmOverlay").addEventListener("click", (e) => { if(e.target === $("confirmOverlay")) closeConfirm(); });
+  document.addEventListener("keydown", (e) => {
+    if(e.key === "Escape" && !$("confirmOverlay").classList.contains("hidden") && !state.busy) closeConfirm();
+  });
+  $("confirmBtn").addEventListener("click", startSwitch);
+  $("refreshBtn").addEventListener("click", () => refreshStatus(true));
+
+  document.querySelectorAll(".proxy-card[data-proxy]").forEach(card => {
+    card.addEventListener("click", async () => {
+      if(state.busy || !state.status) return;
+      const id = card.dataset.proxy;
+      const proxy = state.status.proxy;
+      if(proxy.active === id && state.status.synced){
+        const label = proxyLabelOf(id, state.status);
+        try {
+          const res = await api("/api/proxy/window", {
+            method: "POST", headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({proxy: id})
+          });
+          const act = res.result && res.result.action;
+          if(act === "focused") toast("Focused " + label + " window ✓");
+          else if(act === "opened") toast("Opened " + label + " window ✓");
+          else toast(label + " is already active ✓");
+        } catch(e){
+          toast("Could not open " + label + " window: " + e.message, true);
+        }
+        return;
+      }
+      openProxyConfirm(id);
+    });
+  });
+
+  document.querySelectorAll(".target-card[data-target]").forEach(card => {
+    card.addEventListener("click", () => {
+      if(state.busy || !state.status) return;
+      const id = card.dataset.target;
+      const info = id === "terminal" ? state.status.target.terminal : state.status.target.desktop;
+      if(!info || !info.installed){ openWire(); return; }
+      if(state.status.target.selected === id && state.status.synced){
+        toast(targetLabel(id) + " is already active ✓");
+        return;
+      }
+      openTargetConfirm(id);
+    });
+  });
+
+  // ---------- settings / keys modal ----------
+  function openSettings(focusId){
+    api("/api/providers").then(data => {
+      state.fullProviders = data.providers || [];
+      state.settingsFocus = focusId || null;
+      renderSettings(state.fullProviders, focusId);
+      $("settingsOverlay").classList.remove("hidden");
+    }).catch(e => toast("Could not load settings: " + e.message, true));
+  }
+  function renderSettings(provs, focusId){
+    const list = $("settingsList");
+    list.innerHTML = "";
+    provs.forEach(p => {
+      const row = document.createElement("div");
+      row.className = "set-row" + (p.id === focusId ? " focus" : "");
+      row.dataset.pid = p.id;
+      row.style.setProperty("--sc", p.accent || "#6366f1");
+      let html = '<div class="set-label"><span class="set-dot">' + esc(p.badge || "") + '</span><span>' + esc(p.label || p.id) + "</span></div>";
+      const keyInput = '<div class="set-input-wrap"><input class="set-input key-input" data-field="key" type="password" value="' + esc(p.key || "") + '" placeholder="' + (p.custom ? "sk-..." : "Enter API key for this provider") + '" autocomplete="off"><button class="set-eye" type="button" title="Show / hide">' + EYE_SVG + "</button></div>";
+      if(p.custom){
+        html += '<div class="custom-fields">' +
+          '<div class="cf"><label>Provider Name</label><input class="set-input" data-field="label" type="text" value="' + esc(p.label === "Custom Provider" ? "" : (p.label || "")) + '" placeholder="Custom Provider"></div>' +
+          '<div class="cf"><label>Model</label><input class="set-input" data-field="model" type="text" value="' + esc(p.model || "gpt-6.3-astra") + '" placeholder="gpt-6.3-astra"></div>' +
+          '<div class="cf full"><label>Base URL</label><input class="set-input" data-field="baseUrl" type="text" value="' + esc(p.baseUrl || "") + '" placeholder="https://api.example.com/v1"></div>' +
+          '<div class="cf full"><label>API Key</label>' + keyInput + "</div>" +
+          "</div>";
+      } else {
+        html += keyInput;
+      }
+      row.innerHTML = html;
+      list.appendChild(row);
+    });
+    list.querySelectorAll(".set-eye").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const inp = btn.parentElement.querySelector("input");
+        inp.type = inp.type === "password" ? "text" : "password";
+      });
+    });
+    const focusRow = list.querySelector(".set-row.focus");
+    if(focusRow) setTimeout(() => { focusRow.scrollIntoView({block:"nearest"}); const inp = focusRow.querySelector("input[data-field='key']"); if(inp) inp.focus(); }, 80);
+  }
+  function closeSettings(){ $("settingsOverlay").classList.add("hidden"); }
+  async function saveSettings(){
+    const rows = Array.from(document.querySelectorAll("#settingsList .set-row"));
+    const providers = rows.map(row => {
+      const item = {id: row.dataset.pid};
+      row.querySelectorAll("[data-field]").forEach(inp => { item[inp.dataset.field] = inp.value; });
+      return item;
+    });
+    const btn = $("settingsSaveBtn");
+    btn.disabled = true;
+    try {
+      await api("/api/providers", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({providers})
+      });
+      closeSettings();
+      toast("Settings saved ✓");
+      await refreshStatus(false);
+    } catch(e){
+      toast("Could not save settings: " + e.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+  $("keysBtn").addEventListener("click", () => openSettings(null));
+  $("settingsClose").addEventListener("click", closeSettings);
+  $("settingsCancelBtn").addEventListener("click", closeSettings);
+  $("settingsSaveBtn").addEventListener("click", saveSettings);
+  $("settingsOverlay").addEventListener("click", (e) => { if(e.target === $("settingsOverlay")) closeSettings(); });
+
+  // ---------- wire Codex modal ----------
+  function renderWireDetection(d){
+    const t = d.targets || {};
+    const rows = [
+      {label: "Codex Desktop", info: t.desktop || {}, icon: targetIcon("desktop")},
+      {label: "Codex Terminal (CLI)", info: t.terminal || {}, icon: targetIcon("terminal")},
+    ];
+    let html = "";
+    rows.forEach(r => {
+      const ok = !!r.info.installed;
+      html += '<div class="wire-row"><div class="wr-l"><div class="wr-ico">' + r.icon + '</div><div><div>' + esc(r.label) + '</div><div class="wire-path">' + esc(ok ? (r.info.path || "") : "Not found") + '</div></div></div><span class="wire-status ' + (ok ? "ok" : "no") + '">' + (ok ? "Installed ✓" : "Not installed") + "</span></div>";
+    });
+    html += '<div class="wire-row"><div class="wr-l"><div class="wr-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg></div><div><div>Config File</div><div class="wire-path">' + esc(d.configPath || "") + '</div></div></div><span class="wire-status ' + (d.envReady ? "ok" : "no") + '">' + (d.envReady ? "OPENAI_API_KEY ready" : "OPENAI_API_KEY will be set") + "</span></div>";
+    $("wireDetection").innerHTML = html;
+  }
+  async function openWire(){
+    $("wireResult").classList.add("hidden");
+    $("wireResult").classList.remove("bad");
+    $("wireOverlay").classList.remove("hidden");
+    $("wireDetection").innerHTML = '<div style="color:#93a4c3;font-size:12px;padding:8px 2px">Scanning for Codex on this machine…</div>';
+    try {
+      const d = await api("/api/detect");
+      renderWireDetection(d);
+    } catch(e){
+      $("wireDetection").innerHTML = '<div class="wire-result bad">' + esc(e.message) + "</div>";
+    }
+  }
+  async function runWire(){
+    const btn = $("wireRunBtn");
+    btn.disabled = true;
+    const box = $("wireResult");
+    box.classList.remove("hidden");
+    box.classList.remove("bad");
+    box.textContent = "Wiring Codex…";
+    try {
+      const res = await api("/api/wire", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({targets: ["desktop", "cli"]})
+      });
+      box.textContent = (res.message || "Wired successfully") + (res.envSet ? " • OPENAI_API_KEY configured" : "") + " • Active provider: " + (res.activeProvider || "");
+      const d = await api("/api/detect");
+      renderWireDetection(d);
+      await refreshStatus(false);
+    } catch(e){
+      box.classList.add("bad");
+      box.textContent = "Wiring failed: " + e.message;
+    } finally {
+      btn.disabled = false;
+    }
+  }
+  function closeWire(){ $("wireOverlay").classList.add("hidden"); }
+  $("wireBtn").addEventListener("click", openWire);
+  $("wireClose").addEventListener("click", closeWire);
+  $("wireDoneBtn").addEventListener("click", closeWire);
+  $("wireRunBtn").addEventListener("click", runWire);
+  $("wireOverlay").addEventListener("click", (e) => { if(e.target === $("wireOverlay")) closeWire(); });
+
+  // ---------- progress ring ----------
+  const RING_C = 2 * Math.PI * 27;
+  function setRing(pct, color){
+    const fg = $("ringFg");
+    const clamped = Math.max(0, Math.min(100, pct));
+    fg.style.strokeDashoffset = String(RING_C * (1 - clamped / 100));
+    if(color) fg.style.stroke = color;
+    setText($("ringPct"), Math.round(clamped) + "%");
+  }
+
+  // ---------- switching ----------
+  async function startSwitch(){
+    const sel = state.selected;
+    if(!sel || state.busy) return;
+    closeConfirm();
+    state.busy = true;
+    if(state.status){ updateCards(state.status.providers); updateProxyCards(state.status); updateTargetCards(state.status); }
+    const accent = sel.accent || "#818cf8";
+    const overlay = $("progressOverlay");
+    overlay.querySelector(".modal").style.setProperty("--accent", accent);
+    $("progressOverlay").classList.remove("hidden");
+    setRing(0, accent);
+    const pLabel = sel.kind === "provider" ? proxyLabelOf(sel.proxy, state.status) : proxyLabelOf(sel.proxy, state.status);
+    setText($("progressTitle"), sel.kind === "provider"
+      ? ("Switching to " + sel.titleName + " via " + pLabel + "…")
+      : ("Switching to " + sel.titleName + "…"));
+    setText($("progressSub"), "Do not close this window — this takes about 10–35 seconds");
+    $("progressResult").classList.add("hidden");
+    $("progressActions").classList.add("hidden");
+    $("stepsList").innerHTML = "";
+    const target = sel.target || (state.status && state.status.target.selected) || "desktop";
+    try {
+      const data = await api("/api/switch", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({proxy: sel.proxy, mode: sel.mode, target})
+      });
+      state.jobId = data.job.id;
+      renderJob(data.job);
+      pollJob();
+    } catch(e){
+      finishProgress({status:"error", error:e.message, steps:[], label:sel.titleName, proxy:sel.proxy, target});
+    }
+  }
+
+  function renderJob(job){
+    const list = $("stepsList");
+    const existing = {};
+    Array.from(list.children).forEach(li => { existing[li.dataset.key] = li; });
+    job.steps.forEach(st => {
+      let li = existing[st.key];
+      if(!li){
+        li = document.createElement("li");
+        li.dataset.key = st.key;
+        li.innerHTML = '<span class="step-ico"></span><div class="step-body"><div class="step-title"></div><div class="step-detail"></div></div>';
+        list.appendChild(li);
+      }
+      li.className = "step " + st.state;
+      setText(li.querySelector(".step-title"), st.title);
+      const det = li.querySelector(".step-detail");
+      setText(det, st.detail || "");
+      det.style.display = st.detail ? "" : "none";
+      delete existing[st.key];
+    });
+    Object.values(existing).forEach(el => el.remove());
+    // progress based on steps
+    const total = Math.max(job.steps.length, job.totalSteps || 8);
+    const done = job.steps.filter(s => s.state === "done" || s.state === "skipped").length;
+    const running = job.steps.some(s => s.state === "running") ? 0.5 : 0;
+    let pct = ((done + running) / total) * 100;
+    if(job.status === "done") pct = 100;
+    setRing(pct);
+  }
+
+  function pollJob(){
+    if(!state.jobId) return;
+    clearTimeout(state.pollTimer);
+    state.pollTimer = setTimeout(async () => {
+      try {
+        const data = await api("/api/job/" + encodeURIComponent(state.jobId));
+        const job = data.job;
+        renderJob(job);
+        if(job.status === "running"){
+          pollJob();
+        } else {
+          finishProgress(job);
+        }
+      } catch(e){
+        finishProgress({status:"error", error:"Lost connection to the app: " + e.message, steps:[], label:""});
+      }
+    }, 360);
+  }
+
+  async function finishProgress(job){
+    state.busy = false;
+    if(state.status){ updateCards(state.status.providers); updateProxyCards(state.status); updateTargetCards(state.status); }
+    const ok = job.status === "done";
+    const res = job.result || {};
+    const v = res.verification || {};
+    setRing(100, ok ? "#34d399" : "#fb7185");
+    setText($("progressTitle"), ok
+      ? ("Switched to " + (res.label || job.label || "") + (res.proxyLabel ? " via " + res.proxyLabel : "") + (res.targetLabel ? " • " + res.targetLabel : ""))
+      : "Switch could not be completed");
+    setText($("progressSub"), ok ? "All settings applied and Codex is running with the new configuration" : "See details below");
+    const box = $("progressResult");
+    box.classList.remove("hidden");
+    box.classList.toggle("error", !ok);
+    setText($("resultIcon"), ok ? "✓" : "!");
+    setText($("resultTitle"), ok ? "Switch Completed" : "An error occurred");
+    if(ok && job.result){
+      const tLabel = res.targetLabel || targetLabel(job.target || (state.status && state.status.target.selected));
+      if(res.proxy === "exo"){
+        setText($("resultDetail"), "Exo Switch: " + (v.proxyMode || "") + " • Failover disabled ✓ • " + tLabel + " running ✓ • Other proxy stopped ✓");
+      } else {
+        setText($("resultDetail"), "Abdo Proxy: " + (v.abdoMode || "") + " • " + tLabel + " running ✓ • Exo stopped ✓ • Backup saved");
+      }
+    } else {
+      setText($("resultDetail"), job.error || job.message || "Unexpected error");
+    }
+    $("progressActions").classList.remove("hidden");
+    $("doneBtn").disabled = false;
+    await refreshStatus(false);
+    if(ok){
+      const card = state.cards[job.mode];
+      if(card){ card.classList.remove("celebrate"); void card.offsetWidth; card.classList.add("celebrate"); setTimeout(() => card.classList.remove("celebrate"), 1000); }
+      burstConfetti(job.result && job.result.verification ? job.result.verification : {});
+    }
+  }
+
+  // ---------- confetti ----------
+  function burstConfetti(){
+    if(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const cv = $("confetti");
+    cv.classList.remove("hidden");
+    const ctx = cv.getContext("2d");
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = window.innerWidth, h = window.innerHeight;
+    cv.width = w*dpr; cv.height = h*dpr; cv.style.width = w+"px"; cv.style.height = h+"px";
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+    const colors = ["#818cf8","#22d3ee","#34d399","#fbbf24","#fb7185","#e0e7ff"];
+    const cx = w/2, cy = h*0.42;
+    const parts = Array.from({length:90}, () => {
+      const a = Math.random()*Math.PI*2, sp = 4 + Math.random()*9;
+      return { x:cx, y:cy, vx:Math.cos(a)*sp, vy:Math.sin(a)*sp - 3, g:0.16 + Math.random()*0.1,
+        w:4+Math.random()*5, h:6+Math.random()*7, rot:Math.random()*Math.PI, vr:(Math.random()-.5)*0.35,
+        c:colors[Math.floor(Math.random()*colors.length)], life:1 };
+    });
+    const t0 = performance.now();
+    function frame(t){
+      const dt = Math.min(32, t - t0);
+      ctx.clearRect(0,0,w,h);
+      let alive = false;
+      for(const p of parts){
+        p.vy += p.g; p.x += p.vx; p.y += p.vy; p.vx *= 0.992; p.rot += p.vr; p.life = Math.max(0, 1 - dt/1700);
+        if(p.life > 0.02 && p.y < h + 30){ alive = true; }
+        ctx.save(); ctx.translate(p.x,p.y); ctx.rotate(p.rot);
+        ctx.globalAlpha = Math.min(1, p.life*1.4);
+        ctx.fillStyle = p.c; ctx.fillRect(-p.w/2,-p.h/2,p.w,p.h);
+        ctx.restore();
+      }
+      if(alive && dt < 1900){ requestAnimationFrame(frame); }
+      else { ctx.clearRect(0,0,w,h); cv.classList.add("hidden"); }
+    }
+    requestAnimationFrame(frame);
+  }
+
+  $("doneBtn").addEventListener("click", () => {
+    $("progressOverlay").classList.add("hidden");
+    state.jobId = null;
+    refreshStatus(false);
+  });
+
+  refreshStatus(false);
+  setInterval(() => { if(!state.busy) refreshStatus(false); }, 3500);
+})();
+</script>
+</body>
+</html>
