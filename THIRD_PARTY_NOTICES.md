@@ -10,9 +10,15 @@ The application downloads the official release archive and verifies its SHA-256 
 
 ## Abdo Proxy
 
-The bundled local proxy engine under `engine/abdo/` is based on **Abdo Proxy** (credit: @abdelrhman0536).
+The bundled local proxy engine under `engine/abdo/` is **Abdo Proxy v2.1.1** (MIT License, author: Abdelrhman — @abdelrhman0536).
 It runs locally on `127.0.0.1` and uses a locally generated configuration containing only the API keys
 that the user enters in this application.
+
+## Image Guard
+
+`image_guard.py` is part of Am-Kh Codex Switcher (MIT). It compresses oversized inline images before
+forwarding requests to Abdo Proxy or Exo Switch, using ffmpeg when available or the built-in Windows
+System.Drawing fallback.
 
 ## Cairo Font
 

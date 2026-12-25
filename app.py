@@ -35,6 +35,8 @@ UI_FILE = BASE_DIR / "ui.html"
 ICON_FILE = BASE_DIR / "app.ico"
 
 ABDO_ENGINE_DIR = BASE_DIR / "engine" / "abdo"
+ABDO_SERVER = ABDO_ENGINE_DIR / "src" / "server.mjs"
+ABDO_DASHBOARD = ABDO_ENGINE_DIR / "src" / "dashboard.mjs"
 ABDO_DIR = DATA_DIR / "abdo"
 ABDO_CONFIG = ABDO_DIR / "config.json"
 ABDO_LOG = ABDO_DIR / "proxy.log"
@@ -60,6 +62,11 @@ EXO_PROVIDER_URL = EXO_BASE_HOST + "/_api/provider"
 EXO_RELEASE_ZIP = "https://github.com/Exortal/exo-switch/releases/download/v2.0.0/exo-switch-v2.0.0-windows-x64.zip"
 EXO_ZIP_SHA256 = "ab6d8adf44d33e5353054a80d9202a3b2daf583d550a0111ad7e4f9cb6669ba8"
 EXO_EXE_SHA256 = "99fd3b212b06d585482040263b89ff8186b2c0cf9f244ad17a576c8d97742002"
+
+GUARD_PORT = int(os.environ.get("AMKH_GUARD_PORT") or "8790")
+GUARD_BASE = f"http://127.0.0.1:{GUARD_PORT}"
+GUARD_HEALTH = GUARD_BASE + "/_guard/health"
+GUARD_SCRIPT = BASE_DIR / "image_guard.py"
 
 APP_PORT = int(os.environ.get("AMKH_PORT") or "8797")
 HOST = "127.0.0.1"
@@ -284,7 +291,7 @@ def public_provider(p):
         "model": p.get("model") or "gpt-6.3-astra",
         "hasToken": bool(p.get("key")), "hasKey": bool(p.get("key")),
         "configured": configured, "custom": custom,
-        "abdoUrl": ABDO_BASE, "exoUrl": proxy_url_for("exo", p["id"]),
+        "abdoUrl": proxy_url_for("abdo", p["id"]), "exoUrl": proxy_url_for("exo", p["id"]),
     }
 
 
@@ -307,8 +314,46 @@ def provider_ready(p):
 
 def proxy_url_for(proxy, mode):
     if proxy == "exo":
-        return f"{EXO_BASE_HOST}/p/{mode}/v1"
-    return ABDO_BASE
+        return f"{GUARD_BASE}/exo/p/{mode}/v1"
+    return f"{GUARD_BASE}/abdo/v1"
+
+
+def guard_health(timeout=1.5):
+    try:
+        h = http_json(GUARD_HEALTH, timeout=timeout)
+        return isinstance(h, dict) and h.get("ok") is True and h.get("app") == "amkh-image-guard"
+    except Exception:
+        return False
+
+
+def ensure_guard_running():
+    if guard_health():
+        return True
+    if not GUARD_SCRIPT.exists():
+        return False
+    py = sys.executable
+    if "pythonw" not in Path(py).name.lower():
+        cand = Path(py).with_name("pythonw.exe")
+        if cand.exists():
+            py = str(cand)
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = 0
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    env = os.environ.copy()
+    env["AMKH_GUARD_PORT"] = str(GUARD_PORT)
+    try:
+        subprocess.Popen([py, "-B", "-X", "utf8", str(GUARD_SCRIPT)], cwd=str(BASE_DIR), env=env,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                         startupinfo=si, creationflags=flags, close_fds=True)
+    except Exception:
+        return False
+    deadline = time.time() + 8
+    while time.time() < deadline:
+        if guard_health(timeout=1.0):
+            return True
+        time.sleep(0.3)
+    return guard_health(timeout=1.0)
 
 
 def proxy_label(proxy):
@@ -470,10 +515,19 @@ def write_abdo_config(provs, mode):
     if not any(m["name"] == mode for m in modes):
         raise RuntimeError("The selected provider has no API key")
     cfg = {
+        "host": "127.0.0.1",
+        "port": 8787,
         "defaultMode": mode,
-        "model": "gpt-6.3-astra",
         "blockedModels": ["gpt-6-luna"],
         "modes": modes,
+        "blockModelFallback": True,
+        "requireResponseModel": True,
+        "allowModelRewrites": False,
+        "inspectFullStream": True,
+        "directOpenAIOnly": False,
+        "followActiveProvider": False,
+        "syncCodexConfig": False,
+        "configureCodex": False,
     }
     atomic_write(ABDO_CONFIG, json.dumps(cfg, ensure_ascii=False, indent=2) + "\n")
     return cfg
@@ -485,7 +539,7 @@ def start_abdo(provs, mode):
     node = find_node()
     if not node:
         raise RuntimeError("Abdo Proxy requires Node.js — install Node.js LTS and retry (or use Exo Switch)")
-    server = ABDO_ENGINE_DIR / "server.mjs"
+    server = ABDO_SERVER
     if not server.exists():
         raise RuntimeError("Bundled Abdo Proxy engine file is missing")
     write_abdo_config(provs, mode)
@@ -552,7 +606,7 @@ def ensure_abdo_dashboard():
     node = find_node()
     if not node:
         return False
-    dash = ABDO_ENGINE_DIR / "dashboard.mjs"
+    dash = ABDO_DASHBOARD
     if not dash.exists():
         return False
     si = subprocess.STARTUPINFO()
@@ -1339,6 +1393,7 @@ def wire_codex(targets=None):
         cur_mode = next((p["id"] for p in provs if p.get("key")), provs[0]["id"])
     content, active_mode = build_config_text(provs, proxy, cur_mode)
     atomic_write(CONFIG_TOML, content)
+    ensure_guard_running()
     env_set = False
     if not user_env_get("OPENAI_API_KEY"):
         env_set = user_env_set("OPENAI_API_KEY", LOCAL_API_KEY) or env_set
@@ -1378,7 +1433,7 @@ def get_status():
     node = find_node()
     dcfg = load_desktop_config()
     active_mode, desktop_active, active_base = infer_active_proxy()
-    proxy_active = "exo" if active_base.startswith(EXO_BASE_HOST) else "abdo"
+    proxy_active = "exo" if (active_base.startswith(EXO_BASE_HOST) or "/exo/" in active_base) else "abdo"
     desktop_provider = provider_by_id(provs, desktop_active)
 
     abdo_h = abdo_health()
@@ -1678,6 +1733,8 @@ def perform_switch(job: Job, proxy: str, mode: str, target: str):
         else:
             if not detect_cli():
                 raise RuntimeError("Codex CLI is not installed — install Codex CLI or click Wire Codex")
+        if not ensure_guard_running():
+            raise RuntimeError("Could not start the image guard")
         job.label = p.get("label") or p["id"]
         job.update_step("preflight", "done",
                         f"{proxy_label(proxy)} • {job.label} → {proxy_url_for(proxy, mode)} • {'Codex Desktop' if target == 'desktop' else 'Codex Terminal'}")
@@ -2067,6 +2124,10 @@ def open_edge(url, port):
 
 def main():
     global SERVER_LAST_REQUEST
+    try:
+        ensure_guard_running()
+    except Exception:
+        pass
     if ping_app(APP_PORT):
         open_edge(f"http://127.0.0.1:{APP_PORT}/", APP_PORT)
         return

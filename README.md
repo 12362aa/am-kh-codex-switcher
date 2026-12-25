@@ -11,6 +11,7 @@
 - **6 providers:** 12ZX, Xingchi, OmniAI, ChatFlowsAI, TurboRouter, and **Custom Provider** (name + Base URL + API key + model).
 - **Two proxy engines:** Abdo Proxy (Node.js) and Exo Switch (Rust). **Only one proxy runs at a time** — switching stops the other completely.
 - **No failover:** the tool enforces `auto_failover=false`, `failover_queue=[]`, and empty `fallback_model` on every Exo Switch provider, and verifies these settings on every switch.
+- **Image Guard (built-in):** automatically compresses inline images larger than the upstream limit (1 MB) before they reach Abdo Proxy or Exo Switch, so "model rejects images larger than 1048576 bytes" errors do not break your session. Both proxies are protected through the guard.
 - **Two Codex targets:** choose **Codex Desktop** or **Codex Terminal (CLI)** — both share the same `config.toml` and provider/proxy selection, and the selected target is launched automatically.
 - **Wire Codex:** detects installed Codex Desktop and Codex CLI, writes `config.toml`, and prepares the local `OPENAI_API_KEY`.
 - **Key management:** a settings modal for provider API keys and the Custom Provider — stored locally only.
@@ -92,7 +93,7 @@ The **Wire Codex** button:
 ## Credits
 
 - **Exo Switch** — open-source (MIT) project by [Exortal/exo-switch](https://github.com/Exortal/exo-switch). This app downloads and runs the official release as an advanced proxy engine.
-- **Abdo Proxy** — bundled local proxy engine (credit: @abdelrhman0536).
+- **Abdo Proxy v2.1.1** — bundled local proxy engine (MIT, credit: @abdelrhman0536).
 - **Cairo Font** — open-source font (SIL Open Font License).
 
 ## License

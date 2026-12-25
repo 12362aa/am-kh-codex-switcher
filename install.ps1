@@ -44,6 +44,28 @@ if (Test-Path -LiteralPath $ico -PathType Leaf) { $lnk.IconLocation = ($ico + ',
 $lnk.Description = 'Am-Kh Codex Switcher - Providers, Abdo Proxy / Exo Switch, Codex Desktop & Terminal'
 $lnk.Save()
 Write-Host ('Shortcut created: ' + $lnkPath)
+
+# Start the image guard now and register it to start with Windows.
+$guardScript = Join-Path $appDir 'image_guard.py'
+if (Test-Path -LiteralPath $guardScript -PathType Leaf) {
+    try {
+        Start-Process -FilePath $pythonw -ArgumentList @('-B','-X','utf8',('"' + $guardScript + '"')) -WorkingDirectory $appDir -WindowStyle Hidden
+        $startup = [Environment]::GetFolderPath('Startup')
+        if ($startup) {
+            $guardLnk = $sh.CreateShortcut((Join-Path $startup 'Am-Kh Image Guard.lnk'))
+            $guardLnk.TargetPath = $pythonw
+            $guardLnk.Arguments = '-B -X utf8 "' + $guardScript + '"'
+            $guardLnk.WorkingDirectory = $appDir
+            if (Test-Path -LiteralPath $ico -PathType Leaf) { $guardLnk.IconLocation = ($ico + ',0') }
+            $guardLnk.Description = 'Am-Kh Image Guard - shrinks oversized images before proxy requests'
+            $guardLnk.Save()
+            Write-Host ('Startup guard created: ' + (Join-Path $startup 'Am-Kh Image Guard.lnk'))
+        }
+    } catch {
+        Write-Host ('Warning: could not start image guard: ' + $_.Exception.Message)
+    }
+}
+
 if (!$NoLaunch) {
     Start-Process -FilePath $lnkPath
 }
