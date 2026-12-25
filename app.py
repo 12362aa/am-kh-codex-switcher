@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -19,10 +20,10 @@ import zipfile
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 APP_NAME = "Am-Kh Codex Switcher"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 BASE_DIR = Path(__file__).resolve().parent
 HOME = Path.home()
 DATA_DIR = Path(os.environ.get("AMKH_DATA_DIR") or (HOME / ".amkh-switcher"))
@@ -31,8 +32,11 @@ os.environ["CODEX_HOME"] = str(CODEX_HOME)
 CONFIG_TOML = CODEX_HOME / "config.toml"
 PROVIDERS_FILE = DATA_DIR / "providers.json"
 STATE_FILE = DATA_DIR / "state.json"
+STATE_DB = CODEX_HOME / "state_5.sqlite"
 UI_FILE = BASE_DIR / "ui.html"
 ICON_FILE = BASE_DIR / "app.ico"
+CUSTOM_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")
+CUSTOM_ACCENTS = ["#f472b6", "#60a5fa", "#f59e0b", "#34d399", "#c084fc", "#fb7185", "#2dd4bf", "#a3e635"]
 
 ABDO_ENGINE_DIR = BASE_DIR / "engine" / "abdo"
 ABDO_SERVER = ABDO_ENGINE_DIR / "src" / "server.mjs"
@@ -99,9 +103,9 @@ PRESET_PROVIDERS = [
     {"id": "turborouter", "label": "TurboRouter", "badge": "TR", "accent": "#fb7185",
      "baseUrl": "https://turborouter.us.ci/v1", "model": "gpt-6.3-astra",
      "desc": "TurboRouter — gpt-6.3-astra", "custom": False},
-    {"id": "custom", "label": "Custom Provider", "badge": "+", "accent": "#f472b6",
-     "baseUrl": "", "model": "gpt-6.3-astra",
-     "desc": "Your own provider — click to add name, URL and API key", "custom": True},
+    {"id": "keyruo", "label": "Keyruo", "badge": "KR", "accent": "#f97316",
+     "baseUrl": "https://api.keyruo.com/v1", "model": "gpt-6.3-astra",
+     "desc": "Keyruo API Gateway — gpt-6.3-astra", "custom": False},
 ]
 
 JOB_LOCK = threading.Lock()
@@ -152,6 +156,13 @@ def http_post_json(url, payload=None, timeout=8):
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        raw = r.read().decode("utf-8", "replace")
+        return json.loads(raw) if raw.strip() else {}
+
+
+def http_delete_json(url, timeout=8):
+    req = urllib.request.Request(url, headers={"Accept": "application/json"}, method="DELETE")
     with urllib.request.urlopen(req, timeout=timeout) as r:
         raw = r.read().decode("utf-8", "replace")
         return json.loads(raw) if raw.strip() else {}
@@ -213,57 +224,107 @@ def default_providers():
     return out
 
 
-def load_providers():
-    if not PROVIDERS_FILE.exists():
-        provs = default_providers()
-        save_providers(provs)
-        return provs
-    try:
-        j = json.loads(PROVIDERS_FILE.read_text(encoding="utf-8-sig"))
-        arr = j.get("providers") if isinstance(j, dict) else None
-        if not isinstance(arr, list):
+def _clean_custom_entry(p):
+    if not isinstance(p, dict):
+        return None
+    pid = str(p.get("id") or "").strip()
+    if not pid.startswith("custom-") or not CUSTOM_ID_RE.match(pid):
+        return None
+    label = str(p.get("label") or p.get("name") or "").strip() or "Custom Provider"
+    base_url = normalize_base_url(p.get("baseUrl") or p.get("base_url") or "")
+    model = str(p.get("model") or "gpt-6.3-astra").strip() or "gpt-6.3-astra"
+    key = str(p.get("key") or p.get("apiKey") or "").strip()
+    return {
+        "id": pid, "label": label[:80], "badge": "C",
+        "accent": str(p.get("accent") or "").strip(),
+        "baseUrl": base_url, "model": model,
+        "desc": ("Custom provider — " + host_of(base_url)) if base_url else "Your own provider — click to add name, URL and API key",
+        "custom": True, "key": key,
+    }
+
+
+def load_provider_store():
+    exists = PROVIDERS_FILE.exists()
+    next_id = 1
+    arr = []
+    if exists:
+        try:
+            raw = json.loads(PROVIDERS_FILE.read_text(encoding="utf-8-sig"))
+            if isinstance(raw, dict):
+                arr = raw.get("providers") or []
+                next_id = max(1, int(raw.get("nextId") or 1))
+            elif isinstance(raw, list):
+                arr = raw
+        except Exception:
             arr = []
-    except Exception:
-        arr = []
     by_id = {}
+    custom_raw = []
     for p in arr:
-        if isinstance(p, dict) and p.get("id"):
-            by_id[str(p["id"])] = p
+        if not isinstance(p, dict) or not p.get("id"):
+            continue
+        pid = str(p["id"])
+        by_id[pid] = p
+        if pid == "custom" or pid.startswith("custom-"):
+            custom_raw.append(p)
     out = []
     for preset in PRESET_PROVIDERS:
         pid = preset["id"]
         cur = by_id.pop(pid, None)
         base = dict(preset)
+        base["key"] = ""
         if cur:
-            for k in ("label", "baseUrl", "model", "key", "badge", "accent", "desc"):
-                if k in cur and cur[k] is not None:
-                    base[k] = cur[k]
-            if not preset.get("custom"):
-                # preset identity/base url/label are managed by app; keep user key/model only
-                base["label"] = preset["label"]
-                base["baseUrl"] = preset["baseUrl"]
-                base["desc"] = preset["desc"]
-                base["badge"] = preset["badge"]
-                base["accent"] = preset["accent"]
-                base["custom"] = False
-            else:
-                base["custom"] = True
-                base["label"] = str(cur.get("label") or "Custom Provider").strip() or "Custom Provider"
-                base["baseUrl"] = normalize_base_url(cur.get("baseUrl") or "")
-                base["model"] = str(cur.get("model") or "gpt-6.3-astra").strip() or "gpt-6.3-astra"
+            base["key"] = str(cur.get("key") or "").strip()
         out.append(base)
-    # keep unknown extra custom providers? not supported; ignore
-    save_providers(out)
-    return out
+    customs = []
+    seen = set()
+    migrated = False
+    for cur in custom_raw:
+        pid = str(cur.get("id") or "")
+        if pid == "custom":
+            base_url = normalize_base_url(cur.get("baseUrl") or "")
+            key = str(cur.get("key") or "").strip()
+            if not (base_url and key):
+                continue
+            pid = f"custom-{next_id}"
+            next_id += 1
+            cur = dict(cur, id=pid)
+            migrated = True
+        ent = _clean_custom_entry(cur)
+        if not ent or ent["id"] in seen:
+            continue
+        seen.add(ent["id"])
+        m = re.match(r"^custom-(\d+)$", ent["id"])
+        if m:
+            next_id = max(next_id, int(m.group(1)) + 1)
+        if not ent.get("accent"):
+            ent["accent"] = CUSTOM_ACCENTS[(len(customs)) % len(CUSTOM_ACCENTS)]
+        customs.append(ent)
+    out.extend(customs)
+    if migrated or not exists:
+        save_providers(out, next_id=next_id)
+    return {"nextId": max(1, next_id), "providers": out}
 
 
-def save_providers(provs):
+def load_providers():
+    return load_provider_store()["providers"]
+
+
+def save_providers(provs, next_id=None):
     clean = []
+    seen = set()
     for p in provs:
+        if not isinstance(p, dict):
+            continue
+        pid = str(p.get("id") or "").strip()
+        if not pid or pid == "custom" or pid == "__custom_add__" or pid in seen:
+            continue
+        if p.get("custom") and not (pid.startswith("custom-") and CUSTOM_ID_RE.match(pid)):
+            continue
+        seen.add(pid)
         item = {
-            "id": str(p.get("id")),
-            "label": str(p.get("label") or p.get("id")),
-            "badge": str(p.get("badge") or ""),
+            "id": pid,
+            "label": str(p.get("label") or p.get("name") or pid),
+            "badge": str(p.get("badge") or ("C" if p.get("custom") else "")),
             "accent": str(p.get("accent") or "#818cf8"),
             "baseUrl": normalize_base_url(p.get("baseUrl") or ""),
             "model": str(p.get("model") or "gpt-6.3-astra").strip() or "gpt-6.3-astra",
@@ -272,7 +333,19 @@ def save_providers(provs):
             "key": str(p.get("key") or "").strip(),
         }
         clean.append(item)
-    atomic_write(PROVIDERS_FILE, json.dumps({"providers": clean}, ensure_ascii=False, indent=2) + "\n")
+    if next_id is None:
+        next_id = 1
+        try:
+            raw = json.loads(PROVIDERS_FILE.read_text(encoding="utf-8-sig"))
+            next_id = max(1, int(raw.get("nextId") or 1))
+        except Exception:
+            pass
+        for p in clean:
+            if p.get("custom"):
+                m = re.match(r"^custom-(\d+)$", p["id"])
+                if m:
+                    next_id = max(next_id, int(m.group(1)) + 1)
+    atomic_write(PROVIDERS_FILE, json.dumps({"nextId": max(1, int(next_id)), "providers": clean}, ensure_ascii=False, indent=2) + "\n")
     return clean
 
 
@@ -290,8 +363,21 @@ def public_provider(p):
         "baseUrl": p.get("baseUrl") or "", "host": host_of(p.get("baseUrl") or "") if p.get("baseUrl") else "Add provider URL",
         "model": p.get("model") or "gpt-6.3-astra",
         "hasToken": bool(p.get("key")), "hasKey": bool(p.get("key")),
-        "configured": configured, "custom": custom,
+        "configured": configured, "custom": custom, "addCard": False,
         "abdoUrl": proxy_url_for("abdo", p["id"]), "exoUrl": proxy_url_for("exo", p["id"]),
+    }
+
+
+def add_card_entry():
+    return {
+        "id": "__custom_add__", "mode": "__custom_add__", "exoId": "__custom_add__", "desktopKey": "",
+        "label": "Custom Provider", "badge": "+", "accent": "#f472b6",
+        "desc": "Your own provider — click to add name, URL and API key",
+        "baseUrl": "", "host": "Name + Base URL + API Key + model", "model": "—",
+        "hasToken": False, "hasKey": False, "configured": False, "custom": True, "addCard": True,
+        "abdoUrl": "", "exoUrl": "",
+        "activeAbdo": False, "activeExo": False, "activeDesktop": False,
+        "isActive": False, "activeProxy": None,
     }
 
 
@@ -310,6 +396,240 @@ def provider_ready(p):
     if not p.get("key"):
         return False, f"Add an API key for {p.get('label') or p.get('id')} first"
     return True, ""
+
+
+def custom_provider_public(p, include_key=False):
+    out = {
+        "id": p["id"], "name": p.get("label") or "Custom Provider",
+        "baseUrl": p.get("baseUrl") or "",
+        "model": p.get("model") or "gpt-6.3-astra",
+        "configured": bool(p.get("key") and normalize_base_url(p.get("baseUrl") or "")),
+    }
+    if include_key:
+        out["apiKey"] = p.get("key") or ""
+    return out
+
+
+def custom_providers_list():
+    return [p for p in load_providers() if p.get("custom")]
+
+
+def custom_provider_in_use(pid):
+    try:
+        dcfg = load_desktop_config()
+        if str(dcfg.get("model_provider") or "") == pid:
+            return True
+    except Exception:
+        pass
+    try:
+        h = abdo_health()
+        if h and str(h.get("mode") or "") == pid:
+            return True
+    except Exception:
+        pass
+    try:
+        if exo_health():
+            st = exo_state()
+            if st and str(st.get("default_provider") or "") == pid:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def apply_provider_store_to_engines(provs, changed=None, removed=None):
+    """Sync provider store changes to Abdo/Exo config + runtime (best effort)."""
+    if os.environ.get("AMKH_ISOLATED") == "1":
+        return
+    abdo_running = abdo_health() is not None
+    exo_running = exo_health() is not None
+    usable = [p for p in provs if p.get("key") and p.get("baseUrl")]
+
+    if abdo_running:
+        if changed and changed.get("key") and changed.get("baseUrl"):
+            try:
+                abdo_upsert_provider(changed)
+            except Exception:
+                pass
+        if removed:
+            try:
+                http_delete_json(ABDO_HOST + "/__chatflowai/providers/" + quote(removed, safe=""), timeout=8)
+            except Exception:
+                pass
+
+    if exo_running:
+        if changed and changed.get("key") and changed.get("baseUrl"):
+            try:
+                exo_upsert_provider(changed)
+            except Exception:
+                pass
+        if removed:
+            try:
+                http_delete_json(EXO_BASE_HOST + "/_api/provider/" + quote(removed, safe=""), timeout=8)
+            except Exception:
+                pass
+        try:
+            st = exo_state()
+            cur_mode = (st or {}).get("default_provider") or ""
+            if not any(p["id"] == cur_mode for p in usable):
+                cur_mode = usable[0]["id"] if usable else cur_mode
+            if cur_mode:
+                prepare_exo_config(provs, cur_mode)
+        except Exception:
+            pass
+    elif EXO_CONFIG.exists():
+        try:
+            cfg = load_exo_config()
+            cur_mode = str(cfg.get("default_provider") or "")
+            if not any(p["id"] == cur_mode for p in usable):
+                cur_mode = usable[0]["id"] if usable else cur_mode
+            if cur_mode:
+                prepare_exo_config(provs, cur_mode)
+        except Exception:
+            pass
+
+    if usable:
+        try:
+            cur_def = ""
+            if ABDO_CONFIG.exists():
+                try:
+                    cur_def = str(json.loads(ABDO_CONFIG.read_text(encoding="utf-8-sig")).get("defaultMode") or "")
+                except Exception:
+                    cur_def = ""
+            if not any(p["id"] == cur_def for p in usable):
+                cur_def = usable[0]["id"]
+            write_abdo_config(provs, cur_def)
+        except Exception:
+            pass
+
+
+def sync_custom_provider(data):
+    store = load_provider_store()
+    provs = store["providers"]
+    pid = str(data.get("id") or "").strip()
+    existing = provider_by_id(provs, pid) if pid else None
+    if pid and (not existing or not existing.get("custom")):
+        raise RuntimeError("Custom provider not found")
+    name = str(data.get("name") or "").strip()
+    if not name:
+        name = existing.get("label") if existing else "Custom Provider"
+    name = name[:80]
+    base_url = normalize_base_url(data.get("baseUrl") or "")
+    if not base_url:
+        raise RuntimeError("Invalid Base URL — use a URL starting with http:// or https://")
+    key = str(data.get("apiKey") or "").strip()
+    if not key and existing:
+        key = existing.get("key") or ""
+    if not key:
+        raise RuntimeError("Enter an API key for the custom provider")
+    model = str(data.get("model") or "gpt-6.3-astra").strip() or "gpt-6.3-astra"
+    customs = [p for p in provs if p.get("custom")]
+    if existing:
+        pid = existing["id"]
+        accent = existing.get("accent") or CUSTOM_ACCENTS[max(0, customs.index(existing)) % len(CUSTOM_ACCENTS)]
+    else:
+        next_id = max(1, int(store.get("nextId") or 1))
+        pid = f"custom-{next_id}"
+        store["nextId"] = next_id + 1
+        accent = CUSTOM_ACCENTS[len(customs) % len(CUSTOM_ACCENTS)]
+    item = {
+        "id": pid, "label": name, "badge": "C", "accent": accent,
+        "baseUrl": base_url, "model": model,
+        "desc": "Custom provider — " + host_of(base_url),
+        "custom": True, "key": key,
+    }
+    if existing:
+        provs = [item if p.get("id") == pid else p for p in provs]
+    else:
+        provs = list(provs) + [item]
+    saved = save_providers(provs, next_id=store.get("nextId"))
+    apply_provider_store_to_engines(saved, changed=item)
+    saved_item = provider_by_id(saved, pid) or item
+    return saved_item
+
+
+def delete_custom_provider(pid):
+    pid = str(pid or "").strip()
+    store = load_provider_store()
+    provs = store["providers"]
+    target = provider_by_id(provs, pid)
+    if not target or not target.get("custom"):
+        raise RuntimeError("Custom provider not found")
+    if custom_provider_in_use(pid):
+        raise RuntimeError("This custom provider is currently active — switch to another provider before deleting it")
+    provs = [p for p in provs if p.get("id") != pid]
+    saved = save_providers(provs, next_id=store.get("nextId"))
+    apply_provider_store_to_engines(saved, removed=pid)
+    return {"deleted": pid, "providers": [custom_provider_public(p) for p in saved if p.get("custom")]}
+
+
+def sync_threads_provider(provider_key, model):
+    """Point all existing Codex threads at the newly selected provider + model."""
+    if not STATE_DB.exists() or not provider_key:
+        return {"updated": 0, "total": 0, "mismatch": 0, "provider": provider_key, "model": model}
+    model = str(model or "gpt-6.3-astra")
+    try:
+        backup_dir = DATA_DIR / "backups"
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        backup_path = backup_dir / "state_5-before-chat-sync.sqlite"
+    except Exception:
+        backup_path = None
+    if os.environ.get("AMKH_ISOLATED") == "1" and not CODEX_HOME.exists():
+        return {"updated": 0, "total": 0, "mismatch": 0, "provider": provider_key, "model": model}
+    con = sqlite3.connect(str(STATE_DB), timeout=20)
+    try:
+        con.execute("PRAGMA busy_timeout=20000")
+        if backup_path is not None and os.environ.get("AMKH_ISOLATED") != "1":
+            try:
+                bcon = sqlite3.connect(str(backup_path))
+                try:
+                    con.backup(bcon)
+                finally:
+                    bcon.close()
+            except Exception:
+                pass
+        cur = con.cursor()
+        total = int(cur.execute("SELECT COUNT(*) FROM threads").fetchone()[0])
+        cur.execute(
+            "UPDATE threads SET model_provider = ?, model = ? WHERE model_provider IS NOT ? OR model IS NOT ?",
+            (provider_key, model, provider_key, model),
+        )
+        updated = int(cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0)
+        con.commit()
+        mismatch = int(cur.execute(
+            "SELECT COUNT(*) FROM threads WHERE model_provider IS NOT ? OR model IS NOT ?",
+            (provider_key, model),
+        ).fetchone()[0])
+    finally:
+        con.close()
+    return {"updated": updated, "total": total, "mismatch": mismatch, "provider": provider_key, "model": model}
+
+
+def get_chat_sync_status(provider_key=None, model=None):
+    if not STATE_DB.exists():
+        return {"total": 0, "mismatch": 0, "available": False}
+    try:
+        con = sqlite3.connect(f"file:{STATE_DB}?mode=ro", uri=True, timeout=2)
+        try:
+            cur = con.cursor()
+            total = int(cur.execute("SELECT COUNT(*) FROM threads").fetchone()[0])
+            if provider_key:
+                if model:
+                    mismatch = int(cur.execute(
+                        "SELECT COUNT(*) FROM threads WHERE model_provider IS NOT ? OR model IS NOT ?",
+                        (provider_key, model),
+                    ).fetchone()[0])
+                else:
+                    mismatch = int(cur.execute(
+                        "SELECT COUNT(*) FROM threads WHERE model_provider IS NOT ?", (provider_key,)
+                    ).fetchone()[0])
+            else:
+                mismatch = 0
+        finally:
+            con.close()
+        return {"total": total, "mismatch": mismatch, "available": True}
+    except Exception:
+        return {"total": 0, "mismatch": 0, "available": False}
 
 
 def proxy_url_for(proxy, mode):
@@ -776,6 +1096,10 @@ def prepare_exo_config(provs, mode):
             "mirror_urls": cur.get("mirror_urls") or [],
         })
         providers[pid] = cur
+    valid_ids = {p.get("id") for p in provs}
+    for pid in list(providers.keys()):
+        if (pid == "custom" or str(pid).startswith("custom-")) and pid not in valid_ids:
+            providers.pop(pid, None)
     for pid, entry in list(providers.items()):
         if isinstance(entry, dict):
             entry["fallback_model"] = ""
@@ -1486,6 +1810,8 @@ def get_status():
             and p["id"] == proxy_mode and base_matches
         )
         pub.append(pp)
+    pub.append(add_card_entry())
+    chat_sync = get_chat_sync_status(desktop_active, dcfg.get("model")) if desktop_active else {"total": 0, "mismatch": 0, "available": False}
 
     return {
         "ok": True,
@@ -1498,6 +1824,8 @@ def get_status():
             "baseUrl": active_base,
             "model": dcfg.get("model"),
             "effort": dcfg.get("model_reasoning_effort"),
+            "chatsTotal": chat_sync.get("total", 0),
+            "chatsOutOfSync": chat_sync.get("mismatch", 0),
         },
         "proxy": {
             "active": proxy_active,
@@ -1562,18 +1890,11 @@ def save_providers_from_api(items):
         if pid not in by_id:
             continue
         p = by_id[pid]
+        if p.get("custom"):
+            # Custom providers are managed through /api/custom.
+            continue
         if "key" in item and item["key"] is not None:
             p["key"] = str(item["key"]).strip()
-        if p.get("custom"):
-            if "label" in item:
-                p["label"] = str(item["label"] or "").strip() or "Custom Provider"
-            if "baseUrl" in item:
-                raw = str(item["baseUrl"] or "").strip()
-                if raw and not normalize_base_url(raw):
-                    raise RuntimeError("Invalid Base URL — use a URL starting with http:// or https://")
-                p["baseUrl"] = normalize_base_url(raw)
-            if "model" in item:
-                p["model"] = str(item["model"] or "").strip() or "gpt-6.3-astra"
     saved = save_providers(provs)
     # apply keys/providers to running engines (best effort) unless isolated test mode
     if os.environ.get("AMKH_ISOLATED") == "1":
@@ -1772,8 +2093,10 @@ def perform_switch(job: Job, proxy: str, mode: str, target: str):
         # 4 config
         job.add_step("desktop", "Updating Codex configuration")
         dres = update_codex_config(provs, proxy, mode)
+        chat_sync = sync_threads_provider(mode, p.get("model") or "gpt-6.3-astra")
         job.update_step("desktop", "done",
-                        f"Active provider: {dres['activeProvider']} → {dres['baseUrl']} • Model: {dres['model']}")
+                        f"Active provider: {dres['activeProvider']} → {dres['baseUrl']} • Model: {dres['model']} • "
+                        f"Chats updated: {chat_sync.get('updated', 0)}")
 
         # 5 stop other proxy
         other = "exo" if proxy == "abdo" else "abdo"
@@ -1840,6 +2163,7 @@ def perform_switch(job: Job, proxy: str, mode: str, target: str):
             "mode": mode, "label": job.label, "target": target,
             "targetLabel": "Codex Desktop" if target == "desktop" else "Codex Terminal",
             "verification": vres,
+            "chatsSync": chat_sync,
             "summary": state["lastSwitch"]["summary"],
         }
         job.finish("done", result=result)
@@ -1927,6 +2251,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/providers":
                 self._json(200, get_providers_full())
                 return
+            if path == "/api/custom":
+                self._json(200, {"ok": True, "providers": [custom_provider_public(p, include_key=True) for p in custom_providers_list()]})
+                return
             if path == "/api/detect":
                 self._json(200, get_providers_full())
                 return
@@ -1990,6 +2317,19 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:
                     self._json(400, {"ok": False, "error": str(e)})
                 return
+            if path == "/api/custom":
+                try:
+                    saved = sync_custom_provider({
+                        "id": body.get("id"),
+                        "name": body.get("name"),
+                        "baseUrl": body.get("baseUrl"),
+                        "apiKey": body.get("apiKey"),
+                        "model": body.get("model"),
+                    })
+                    self._json(200, {"ok": True, "provider": custom_provider_public(saved, include_key=True)})
+                except Exception as e:
+                    self._json(400, {"ok": False, "error": str(e)})
+                return
             if path == "/api/wire":
                 try:
                     res = wire_codex(body.get("targets"))
@@ -2008,6 +2348,24 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 res = ensure_proxy_window(proxy, focus_existing=True)
                 self._json(200, {"ok": True, "proxy": proxy, "result": res})
+                return
+            self._json(404, {"ok": False, "error": "not found"})
+        except Exception as e:
+            self._json(500, {"ok": False, "error": str(e)})
+
+    def do_DELETE(self):
+        self._touch()
+        path = urlparse(self.path).path
+        try:
+            if path.startswith("/api/custom/"):
+                pid = path.rsplit("/", 1)[-1]
+                try:
+                    res = delete_custom_provider(pid)
+                    self._json(200, {"ok": True, **res})
+                except Exception as e:
+                    msg = str(e)
+                    status = 404 if "not found" in msg.lower() else (409 if "currently active" in msg.lower() else 400)
+                    self._json(status, {"ok": False, "error": msg})
                 return
             self._json(404, {"ok": False, "error": "not found"})
         except Exception as e:

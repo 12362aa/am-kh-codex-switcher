@@ -233,6 +233,26 @@ body{
 .tag.warn{color:#fcd34d; border-color:rgba(251,191,36,.25); background:rgba(251,191,36,.07)}
 .p-card.custom-card{background:linear-gradient(160deg,rgba(60,25,70,.42),rgba(9,14,28,.84))}
 .p-card.custom-card .p-icon{box-shadow:0 8px 22px rgba(244,114,182,.3), inset 0 1px 0 rgba(255,255,255,.32)}
+.p-card.add-card{border-style:dashed; border-color:rgba(244,114,182,.42); background:linear-gradient(160deg,rgba(60,25,70,.26),rgba(9,14,28,.7))}
+.p-card.add-card:hover{border-color:rgba(244,114,182,.8)}
+.p-card.add-card .p-icon{background:linear-gradient(135deg,#f472b6,#7c3aed)}
+.p-card.add-card .switch-btn{background:linear-gradient(135deg,#f472b6,#7c3aed)}
+.form-grid{display:flex; flex-direction:column; gap:9px; margin:0 0 14px}
+.form-row{display:flex; flex-direction:column; gap:4px}
+.form-label{font-size:11.5px; font-weight:800; color:#cbd5e1}
+.form-label small{color:var(--dim); font-weight:600; font-size:10px}
+.form-input-wrap{position:relative; display:flex; align-items:center}
+.form-input{width:100%; padding:9px 11px; border-radius:11px; border:1px solid var(--line); background:rgba(2,6,23,.55); color:var(--text);
+  font-family:inherit; font-size:12.5px; outline:none; transition:.2s}
+.form-input:focus{border-color:var(--brand1); box-shadow:0 0 0 2px rgba(14,165,233,.16)}
+.form-input.ltr{direction:ltr; text-align:left}
+.form-input.key-input{padding-left:36px}
+.form-eye{position:absolute; left:6px; width:26px; height:26px; border:0; background:transparent; color:var(--muted); cursor:pointer; border-radius:8px; display:grid; place-items:center}
+.form-eye:hover{color:#fff}
+.form-eye svg{width:15px; height:15px}
+.form-hint{font-size:10.5px; color:var(--dim); line-height:1.6; margin:0 0 10px}
+.btn.danger{color:#fecdd3; background:rgba(244,63,94,.14); border:1px solid rgba(244,63,94,.4)}
+.btn.danger:hover{color:#fff; background:rgba(244,63,94,.24)}
 
 .top-action{display:inline-flex; align-items:center; gap:6px; height:33px; padding:0 11px; border-radius:11px; border:1px solid var(--line);
   background:rgba(10,16,32,.72); color:var(--muted); cursor:pointer; font-family:inherit; font-size:11px; font-weight:800; transition:.2s; backdrop-filter:blur(12px); white-space:nowrap}
@@ -659,7 +679,7 @@ footer svg{width:12px; height:12px; opacity:.75}
     </div>
     <div class="foot-r">
       <span id="footTime"></span>
-      <span class="ver-pill">v1.0.0</span>
+      <span class="ver-pill">v1.1.0</span>
     </div>
   </footer>
 </main>
@@ -688,13 +708,53 @@ footer svg{width:12px; height:12px; opacity:.75}
     <div class="confirm-icon" style="--accent:#0ea5e9">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3 20 3M15 8l3 3M18 5l2 2"/></svg>
     </div>
-    <h3>API Keys & Custom Provider</h3>
-    <p class="modal-sub">Add API keys for your providers. All keys are stored locally on your machine only and are never uploaded anywhere.</p>
+    <h3>Provider API Keys</h3>
+    <p class="modal-sub">Add API keys for the built-in providers. All keys are stored locally on your machine only and are never uploaded anywhere. To add your own provider, use the Custom Provider card at the bottom of the list.</p>
     <div class="settings-list" id="settingsList"></div>
-    <p class="set-note">Custom Provider: enter a name, Base URL (e.g. https://api.example.com/v1), model and API key. It will appear as an extra card and works with both Abdo Proxy and Exo Switch.</p>
     <div class="modal-actions">
-      <button class="btn primary" id="settingsSaveBtn">Save Settings</button>
+      <button class="btn primary" id="settingsSaveBtn">Save Keys</button>
       <button class="btn ghost" id="settingsCancelBtn">Cancel</button>
+    </div>
+  </div>
+</div>
+
+<!-- Custom provider modal -->
+<div class="overlay hidden" id="customOverlay">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="customTitle" style="--accent:#f472b6">
+    <button class="modal-close" id="customClose" aria-label="Close">×</button>
+    <div class="confirm-icon" style="--accent:#f472b6">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.6" opacity=".35"/><path d="M12 7.5v9M7.5 12h9"/></svg>
+    </div>
+    <h3 id="customTitle">Add Custom Provider</h3>
+    <p class="modal-sub" id="customSub">Add your own provider (name + Base URL + API Key + model). It appears as a new card and works with both Abdo Proxy and Exo Switch, while the Custom Provider add card stays at the bottom.</p>
+    <div class="form-grid">
+      <div class="form-row">
+        <label class="form-label" for="customName">Provider Name</label>
+        <input class="form-input" id="customName" type="text" placeholder="Custom Provider" autocomplete="off">
+      </div>
+      <div class="form-row">
+        <label class="form-label" for="customUrl">Base URL <small>(e.g. https://api.example.com/v1)</small></label>
+        <input class="form-input ltr" id="customUrl" type="text" placeholder="https://api.example.com/v1" autocomplete="off" dir="ltr">
+      </div>
+      <div class="form-row">
+        <label class="form-label" for="customKey">API Key</label>
+        <div class="form-input-wrap">
+          <input class="form-input ltr key-input" id="customKey" type="password" placeholder="sk-..." autocomplete="off" dir="ltr">
+          <button class="form-eye" id="customEye" type="button" title="Show / hide">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="2.6"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="form-row">
+        <label class="form-label" for="customModel">Model</label>
+        <input class="form-input ltr" id="customModel" type="text" placeholder="gpt-6.3-astra" value="gpt-6.3-astra" autocomplete="off" dir="ltr">
+      </div>
+    </div>
+    <p class="form-hint">Your key is stored locally on this machine only and is sent only to the provider you choose. After saving, a new provider card appears — click that card to open the switch confirmation.</p>
+    <div class="modal-actions">
+      <button class="btn primary" id="customSaveBtn">Save Provider</button>
+      <button class="btn danger hidden" id="customDeleteBtn">Delete Provider</button>
+      <button class="btn ghost" id="customCancelBtn">Cancel</button>
     </div>
   </div>
 </div>
@@ -754,7 +814,7 @@ footer svg{width:12px; height:12px; opacity:.75}
 (function(){
   "use strict";
   const $ = (id) => document.getElementById(id);
-  const state = { status:null, busy:false, selected:null, jobId:null, pollTimer:null, statusLoading:false, cards:{}, gridSig:"", heroMode:null, heroIconSig:"", lastOpSig:"", fullProviders:null, settingsFocus:null };
+  const state = { status:null, busy:false, selected:null, jobId:null, pollTimer:null, statusLoading:false, statusRefreshPending:false, cards:{}, gridSig:"", heroMode:null, heroIconSig:"", lastOpSig:"", fullProviders:null, settingsFocus:null, editingCustomId:null };
 
   const ICONS = {
     "12zx": '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M13.2 2 4.4 13.4h6.1L9.8 22l9-11.8h-6.3L13.2 2z"/></svg>',
@@ -762,6 +822,7 @@ footer svg{width:12px; height:12px; opacity:.75}
     "omniai": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/><ellipse cx="12" cy="12" rx="9.4" ry="4.1" transform="rotate(35 12 12)"/><ellipse cx="12" cy="12" rx="9.4" ry="4.1" transform="rotate(-35 12 12)"/></svg>',
     "chatflowsai": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5h16a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 20 16.5h-7l-4.2 3.2v-3.2H4A1.5 1.5 0 0 1 2.5 15V7A1.5 1.5 0 0 1 4 5.5z"/><path d="M7 9.5h10M7 12.5h6"/></svg>',
     "turborouter": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 16.5a8.5 8.5 0 1 1 15 0"/><path d="M12 14l4-5"/><circle cx="12" cy="14" r="1.6" fill="currentColor" stroke="none"/><path d="M7 19.5h10"/></svg>',
+    "keyruo": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.5 4 5.6 4 9s-1.4 6.5-4 9c-2.6-2.5-4-5.6-4-9s1.4-6.5 4-9z"/></svg>',
     "custom": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.6" opacity=".35"/><path d="M12 7.5v9M7.5 12h9"/></svg>',
     "default": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 9h9l-2-2 1.4-1.4L19.8 10l-4.4 4.4L14 13l2-2H7zm10 6H8l2 2-1.4 1.4L4.2 14l4.4-4.4L10 11l-2 2h9z"/></svg>'
   };
@@ -969,11 +1030,14 @@ footer svg{width:12px; height:12px; opacity:.75}
       if(proxy.active === "exo" && proxy.exo.running && proxy.exo.autoFailover !== false){
         setText($("syncWarningText"), "Exo Switch is running with Failover ON! Click Exo Switch or re-apply a provider to disable failover immediately.");
       } else if(s.envMatches === false){
-        setText($("syncWarningText"), "The env_key setting in config.toml was changed (e.g. by Exo Wire) — re-apply a provider to repair it and restart Codex.");
+        setText($("syncWarningText"), "The env_key setting in config.toml was changed (e.g. by Exo Wire) - re-apply a provider to repair it and restart Codex.");
       } else {
         const pMode = proxy.active === "exo" ? proxy.exo.mode : proxy.abdo.mode;
-        setText($("syncWarningText"), "Out of sync: Codex is on " + (s.desktop.activeProvider || "—") + " while " + proxy.activeLabel + " is on " + (pMode || "—") + ". Choose the right provider or proxy to re-sync.");
+        setText($("syncWarningText"), "Out of sync: Codex is on " + (s.desktop.activeProvider || "-") + " while " + proxy.activeLabel + " is on " + (pMode || "-") + ". Choose the right provider or proxy to re-sync.");
       }
+    } else if(s.desktop && s.desktop.chatsOutOfSync > 0){
+      sw.classList.remove("hidden");
+      setText($("syncWarningText"), s.desktop.chatsOutOfSync + " existing chat(s) still point to an old provider — re-apply the current provider to update all chats.");
     } else {
       sw.classList.add("hidden");
     }
@@ -987,8 +1051,9 @@ footer svg{width:12px; height:12px; opacity:.75}
       if(state.lastOpSig !== ""){ setText($("lastOpText"), "No switches yet"); state.lastOpSig = ""; }
       lo.classList.remove("fail");
     }
-    setText($("providerCount"), (s.providers.length + " providers"));
-    setText($("sectionSub"), "Switching via " + proxy.activeLabel + " to " + targetLabel(target.selected) + " — only one proxy runs");
+    const realProviders = (s.providers || []).filter(p => !p.addCard);
+    setText($("providerCount"), (realProviders.length + " providers"));
+    setText($("sectionSub"), "Switching via " + proxy.activeLabel + " to " + targetLabel(target.selected) + " - only one proxy runs");
     setText($("footTime"), "Updated " + fmtTime(s.time));
   }
 
@@ -1001,35 +1066,48 @@ footer svg{width:12px; height:12px; opacity:.75}
     grid.innerHTML = "";
     state.cards = {};
     providers.forEach((p, idx) => {
+      const isAdd = !!p.addCard;
       const card = document.createElement("article");
-      card.className = "p-card" + (p.custom ? " custom-card" : "");
+      card.className = "p-card" + (p.custom ? " custom-card" : "") + (isAdd ? " add-card" : "");
       card.dataset.mode = p.mode;
       card.style.setProperty("--accent", p.accent);
       card.style.animationDelay = (idx * 45) + "ms";
+      const tagsHTML = isAdd
+        ? '<span class="tag">Custom</span><span class="tag">Add more anytime</span>'
+        : '<span class="tag mono" dir="ltr">' + esc(p.model) + '</span><span class="tag">Responses API</span><span class="tag key-tag"></span>';
       card.innerHTML =
         '<div class="p-top">' +
-          '<div class="p-icon">' + iconFor(p.mode) + '</div>' +
+          '<div class="p-icon">' + iconFor(p.custom ? "custom" : p.mode) + '</div>' +
           '<div class="p-title"><h3>' + esc(p.label) + '</h3><div class="p-host mono" dir="ltr">' + esc(p.host) + '</div></div>' +
           '<span class="badge"></span>' +
         '</div>' +
         '<p class="p-desc">' + esc(p.desc) + '</p>' +
-        '<div class="p-tags"><span class="tag mono" dir="ltr">' + esc(p.model) + '</span><span class="tag">Responses API</span><span class="tag key-tag"></span></div>' +
+        '<div class="p-tags">' + tagsHTML + '</div>' +
         '<div class="p-foot">' +
           '<div class="p-state"><span class="st-dot"></span><span class="st-text"></span></div>' +
           '<div class="p-foot-actions">' +
-            '<button class="key-btn" type="button" title="Configure key">' + KEY_SVG + '</button>' +
+            (isAdd ? '' : '<button class="key-btn" type="button" title="' + (p.custom ? 'Edit or delete custom provider' : 'Configure key') + '">' + KEY_SVG + '</button>') +
             '<button class="switch-btn" type="button"><span class="btn-label"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>' +
           '</div>' +
         '</div>';
       const latest = () => (state.status && state.status.providers.find(x => x.mode === p.mode)) || p;
       const open = () => {
         if(state.busy) return;
+        if(isAdd){ openCustomModal(null); return; }
         const cur = latest();
+        if(cur.addCard){ openCustomModal(null); return; }
+        if(cur.custom && !cur.configured){ openCustomModal(cur.mode); return; }
         if(!cur.configured){ openSettings(cur.mode); return; }
         openProviderConfirm(cur);
       };
       card.querySelector(".switch-btn").addEventListener("click", (e) => { e.stopPropagation(); open(); });
-      card.querySelector(".key-btn").addEventListener("click", (e) => { e.stopPropagation(); if(!state.busy) openSettings(p.mode); });
+      const kb = card.querySelector(".key-btn");
+      if(kb) kb.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if(state.busy) return;
+        if(p.custom) openCustomModal(p.mode);
+        else openSettings(p.mode);
+      });
       card.addEventListener("click", open);
       card.addEventListener("pointermove", (e) => {
         const r = card.getBoundingClientRect();
@@ -1045,7 +1123,7 @@ footer svg{width:12px; height:12px; opacity:.75}
   }
 
   function updateCards(providers){
-    const sig = providers.map(p => [p.mode,p.label,p.host,p.baseUrl,p.model,p.accent,p.badge,p.hasKey,p.configured,p.custom].join("~")).join("|");
+    const sig = providers.map(p => [p.mode,p.label,p.host,p.baseUrl,p.model,p.accent,p.badge,p.hasKey,p.configured,p.custom,p.addCard].join("~")).join("|");
     if(sig !== state.gridSig || !Object.keys(state.cards).length){
       state.gridSig = sig;
       buildCards(providers);
@@ -1055,6 +1133,21 @@ footer svg{width:12px; height:12px; opacity:.75}
       if(!card) return;
       card.style.setProperty("--accent", p.accent);
       card.classList.toggle("custom-card", !!p.custom);
+      card.classList.toggle("add-card", !!p.addCard);
+      if(p.addCard){
+        card.classList.remove("active", "partial");
+        const bAdd = card.querySelector(".badge");
+        setHTML(bAdd, "");
+        bAdd.className = "badge";
+        const stAdd = card.querySelector(".p-state");
+        if(stAdd.className !== "p-state") stAdd.className = "p-state";
+        setText(stAdd.querySelector(".st-text"), "Add a provider any time");
+        const btnAdd = card.querySelector(".switch-btn");
+        setText(btnAdd.querySelector(".btn-label"), "Add Provider");
+        btnAdd.classList.remove("reapply");
+        if(btnAdd.disabled !== state.busy) btnAdd.disabled = state.busy;
+        return;
+      }
       const proxy = state.status ? state.status.proxy : null;
       const pLabel = proxy ? proxy.activeLabel : "Proxy";
       const anyPartial = p.activeDesktop || p.activeAbdo || p.activeExo;
@@ -1070,12 +1163,14 @@ footer svg{width:12px; height:12px; opacity:.75}
       setHTML(badge, badgeHTML);
       if(badge.className !== badgeCls) badge.className = badgeCls;
       const keyTag = card.querySelector(".key-tag");
-      if(p.hasKey){
-        keyTag.className = "tag key-tag ok";
-        setText(keyTag, "API key set ✓");
-      } else {
-        keyTag.className = "tag key-tag warn";
-        setText(keyTag, p.custom ? "Add URL & key" : "No API key");
+      if(keyTag){
+        if(p.hasKey){
+          keyTag.className = "tag key-tag ok";
+          setText(keyTag, "API key set ✓");
+        } else {
+          keyTag.className = "tag key-tag warn";
+          setText(keyTag, p.custom ? "Add URL & key" : "No API key");
+        }
       }
       const st = card.querySelector(".p-state");
       let stCls = "p-state", stText = p.configured ? "Ready to switch" : (p.custom ? "Needs setup" : "Needs API key");
@@ -1093,7 +1188,7 @@ footer svg{width:12px; height:12px; opacity:.75}
       btn.classList.toggle("reapply", !!p.isActive || !p.configured);
       if(btn.disabled !== state.busy) btn.disabled = state.busy;
       const kb = card.querySelector(".key-btn");
-      if(kb) kb.disabled = state.busy;
+      if(kb && kb.disabled !== state.busy) kb.disabled = state.busy;
     });
   }
 
@@ -1107,7 +1202,7 @@ footer svg{width:12px; height:12px; opacity:.75}
   }
 
   async function refreshStatus(showSpin){
-    if(state.statusLoading) return;
+    if(state.statusLoading){ state.statusRefreshPending = true; return; }
     state.statusLoading = true;
     if(showSpin) $("refreshBtn").classList.add("spinning");
     try {
@@ -1118,6 +1213,7 @@ footer svg{width:12px; height:12px; opacity:.75}
     } finally {
       state.statusLoading = false;
       $("refreshBtn").classList.remove("spinning");
+      if(state.statusRefreshPending){ state.statusRefreshPending = false; setTimeout(() => refreshStatus(false), 50); }
     }
   }
 
@@ -1155,7 +1251,7 @@ footer svg{width:12px; height:12px; opacity:.75}
     const other = proxyId === "exo" ? "Abdo Proxy" : "Exo Switch";
     const target = s.target.selected;
     const tLabel = targetLabel(target);
-    const activeProv = s.providers.find(p => p.mode === s.desktop.activeMode) || s.providers.find(p => p.isActive) || s.providers.find(p => p.configured) || s.providers[0];
+    const activeProv = s.providers.find(p => !p.addCard && p.mode === s.desktop.activeMode) || s.providers.find(p => !p.addCard && p.isActive) || s.providers.find(p => !p.addCard && p.configured) || s.providers.find(p => !p.addCard);
     const mode = activeProv ? activeProv.mode : s.desktop.activeMode;
     const labelProv = activeProv ? activeProv.label : mode;
     const route = activeProv ? (proxyId === "exo" ? activeProv.exoUrl : activeProv.abdoUrl) : "";
@@ -1183,7 +1279,7 @@ footer svg{width:12px; height:12px; opacity:.75}
     const accent = targetId === "terminal" ? "#34d399" : "#22d3ee";
     const proxy = s.proxy.active;
     const pLabel = s.proxy.activeLabel;
-    const activeProv = s.providers.find(p => p.mode === s.desktop.activeMode) || s.providers.find(p => p.isActive) || s.providers.find(p => p.configured) || s.providers[0];
+    const activeProv = s.providers.find(p => !p.addCard && p.mode === s.desktop.activeMode) || s.providers.find(p => !p.addCard && p.isActive) || s.providers.find(p => !p.addCard && p.configured) || s.providers.find(p => !p.addCard);
     const mode = activeProv ? activeProv.mode : s.desktop.activeMode;
     const labelProv = activeProv ? activeProv.label : mode;
     const items = [
@@ -1224,7 +1320,10 @@ footer svg{width:12px; height:12px; opacity:.75}
   $("cancelBtn").addEventListener("click", closeConfirm);
   $("confirmOverlay").addEventListener("click", (e) => { if(e.target === $("confirmOverlay")) closeConfirm(); });
   document.addEventListener("keydown", (e) => {
-    if(e.key === "Escape" && !$("confirmOverlay").classList.contains("hidden") && !state.busy) closeConfirm();
+    if(e.key !== "Escape" || state.busy) return;
+    if(!$("confirmOverlay").classList.contains("hidden")){ closeConfirm(); return; }
+    if(!$("customOverlay").classList.contains("hidden")){ closeCustomModal(); return; }
+    if(!$("settingsOverlay").classList.contains("hidden")){ closeSettings(); return; }
   });
   $("confirmBtn").addEventListener("click", startSwitch);
   $("refreshBtn").addEventListener("click", () => refreshStatus(true));
@@ -1280,23 +1379,13 @@ footer svg{width:12px; height:12px; opacity:.75}
   function renderSettings(provs, focusId){
     const list = $("settingsList");
     list.innerHTML = "";
-    provs.forEach(p => {
+    (provs || []).filter(p => !p.custom && p.id !== "__custom_add__").forEach(p => {
       const row = document.createElement("div");
       row.className = "set-row" + (p.id === focusId ? " focus" : "");
       row.dataset.pid = p.id;
       row.style.setProperty("--sc", p.accent || "#6366f1");
-      let html = '<div class="set-label"><span class="set-dot">' + esc(p.badge || "") + '</span><span>' + esc(p.label || p.id) + "</span></div>";
-      const keyInput = '<div class="set-input-wrap"><input class="set-input key-input" data-field="key" type="password" value="' + esc(p.key || "") + '" placeholder="' + (p.custom ? "sk-..." : "Enter API key for this provider") + '" autocomplete="off"><button class="set-eye" type="button" title="Show / hide">' + EYE_SVG + "</button></div>";
-      if(p.custom){
-        html += '<div class="custom-fields">' +
-          '<div class="cf"><label>Provider Name</label><input class="set-input" data-field="label" type="text" value="' + esc(p.label === "Custom Provider" ? "" : (p.label || "")) + '" placeholder="Custom Provider"></div>' +
-          '<div class="cf"><label>Model</label><input class="set-input" data-field="model" type="text" value="' + esc(p.model || "gpt-6.3-astra") + '" placeholder="gpt-6.3-astra"></div>' +
-          '<div class="cf full"><label>Base URL</label><input class="set-input" data-field="baseUrl" type="text" value="' + esc(p.baseUrl || "") + '" placeholder="https://api.example.com/v1"></div>' +
-          '<div class="cf full"><label>API Key</label>' + keyInput + "</div>" +
-          "</div>";
-      } else {
-        html += keyInput;
-      }
+      const html = '<div class="set-label"><span class="set-dot">' + esc(p.badge || "") + '</span><span>' + esc(p.label || p.id) + "</span></div>" +
+        '<div class="set-input-wrap"><input class="set-input key-input" data-field="key" type="password" value="' + esc(p.key || "") + '" placeholder="Enter API key for this provider" autocomplete="off"><button class="set-eye" type="button" title="Show / hide">' + EYE_SVG + "</button></div>";
       row.innerHTML = html;
       list.appendChild(row);
     });
@@ -1338,6 +1427,93 @@ footer svg{width:12px; height:12px; opacity:.75}
   $("settingsCancelBtn").addEventListener("click", closeSettings);
   $("settingsSaveBtn").addEventListener("click", saveSettings);
   $("settingsOverlay").addEventListener("click", (e) => { if(e.target === $("settingsOverlay")) closeSettings(); });
+
+  // ---------- custom provider modal ----------
+  function setCustomModalMode(editingId){
+    state.editingCustomId = editingId || null;
+    const isEdit = !!editingId;
+    setText($("customTitle"), isEdit ? "Edit Custom Provider" : "Add Custom Provider");
+    setText($("customSub"), isEdit
+      ? "Edit this custom provider or delete it. Changes sync immediately with Abdo Proxy and Exo Switch."
+      : "Add your own provider (name + Base URL + API Key + model). It appears as a new card and works with both Abdo Proxy and Exo Switch, while the Custom Provider add card stays at the bottom.");
+    setText($("customSaveBtn"), isEdit ? "Save Changes" : "Save Provider");
+    $("customDeleteBtn").classList.toggle("hidden", !isEdit);
+  }
+  async function openCustomModal(editId){
+    try {
+      let target = null;
+      if(editId){
+        const data = await api("/api/custom");
+        const arr = data.providers || [];
+        target = arr.find(p => p.id === editId) || null;
+        if(!target){
+          toast("Custom provider not found", true);
+          return;
+        }
+      }
+      setCustomModalMode(target ? target.id : null);
+      $("customName").value = target ? (target.name || "") : "";
+      $("customUrl").value = target ? (target.baseUrl || "") : "";
+      $("customKey").value = target ? (target.apiKey || "") : "";
+      $("customModel").value = target ? (target.model || "gpt-6.3-astra") : "gpt-6.3-astra";
+      $("customKey").type = "password";
+      $("customOverlay").classList.remove("hidden");
+      setTimeout(() => { $("customName").focus(); }, 80);
+    } catch(e){
+      toast("Could not load custom provider: " + e.message, true);
+    }
+  }
+  function closeCustomModal(){ $("customOverlay").classList.add("hidden"); state.editingCustomId = null; }
+  async function saveCustomProvider(){
+    const btn = $("customSaveBtn");
+    btn.disabled = true;
+    const editingId = state.editingCustomId;
+    try {
+      const payload = {
+        name: $("customName").value.trim() || "Custom Provider",
+        baseUrl: $("customUrl").value.trim(),
+        apiKey: $("customKey").value.trim(),
+        model: $("customModel").value.trim() || "gpt-6.3-astra",
+      };
+      if(editingId) payload.id = editingId;
+      await api("/api/custom", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(payload)
+      });
+      closeCustomModal();
+      toast(editingId ? "Custom provider updated ✓" : "Custom provider added ✓ — click its card to switch");
+      await refreshStatus(false);
+    } catch(e){
+      toast("Could not save custom provider: " + e.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+  async function deleteCustomProvider(){
+    const editingId = state.editingCustomId;
+    if(!editingId) return;
+    const btn = $("customDeleteBtn");
+    btn.disabled = true;
+    try {
+      await api("/api/custom/" + encodeURIComponent(editingId), { method: "DELETE" });
+      closeCustomModal();
+      toast("Custom provider deleted ✓");
+      await refreshStatus(false);
+    } catch(e){
+      toast("Could not delete custom provider: " + e.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+  $("customClose").addEventListener("click", closeCustomModal);
+  $("customCancelBtn").addEventListener("click", closeCustomModal);
+  $("customSaveBtn").addEventListener("click", saveCustomProvider);
+  $("customDeleteBtn").addEventListener("click", deleteCustomProvider);
+  $("customEye").addEventListener("click", () => {
+    const inp = $("customKey");
+    inp.type = inp.type === "password" ? "text" : "password";
+  });
+  $("customOverlay").addEventListener("click", (e) => { if(e.target === $("customOverlay")) closeCustomModal(); });
 
   // ---------- wire Codex modal ----------
   function renderWireDetection(d){

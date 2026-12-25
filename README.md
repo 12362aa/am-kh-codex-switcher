@@ -1,6 +1,6 @@
 # Am-Kh Codex Switcher
 
-**A polished Windows desktop switcher for Codex providers — supports Codex Desktop and Codex Terminal (CLI), with two proxy engines (Abdo Proxy and Exo Switch) and a Custom Provider option.**
+**A polished Windows desktop switcher for Codex providers — supports Codex Desktop and Codex Terminal (CLI), with two proxy engines (Abdo Proxy and Exo Switch) and unlimited Custom Providers.**
 
 > Community Edition — no API keys, personal settings, or private data are included. Everything you enter is stored locally on your machine only.
 
@@ -8,13 +8,14 @@
 
 ## Features
 
-- **6 providers:** 12ZX, Xingchi, OmniAI, ChatFlowsAI, TurboRouter, and **Custom Provider** (name + Base URL + API key + model).
+- **6 built-in providers + unlimited Custom Providers:** 12ZX, Xingchi, OmniAI, ChatFlowsAI, TurboRouter, **Keyruo** (`https://api.keyruo.com/v1`), plus as many custom providers as you need. Clicking the **Custom Provider** card opens a data-entry form (name, Base URL, API key, model); saving adds a **new provider card** while the **add card stays at the bottom** so you can add more. Click a saved custom card to switch, or use its key button to edit/delete it.
 - **Two proxy engines:** Abdo Proxy (Node.js) and Exo Switch (Rust). **Only one proxy runs at a time** — switching stops the other completely.
 - **No failover:** the tool enforces `auto_failover=false`, `failover_queue=[]`, and empty `fallback_model` on every Exo Switch provider, and verifies these settings on every switch.
-- **Image Guard (built-in):** automatically compresses inline images larger than the upstream limit (1 MB) before they reach Abdo Proxy or Exo Switch, so "model rejects images larger than 1048576 bytes" errors do not break your session. Both proxies are protected through the guard.
+- **Image Guard (built-in local API gateway):** runs on `127.0.0.1:8790` and automatically compresses inline images larger than the upstream limit (1 MB) before they reach Abdo Proxy or Exo Switch, so "model rejects images larger than 1048576 bytes" errors do not break your session. Both proxies are protected through the guard.
+- **Chat sync:** switching provider updates **all existing Codex chats/threads** to the new provider and model, so old chats never keep calling the previous provider.
 - **Two Codex targets:** choose **Codex Desktop** or **Codex Terminal (CLI)** — both share the same `config.toml` and provider/proxy selection, and the selected target is launched automatically.
 - **Wire Codex:** detects installed Codex Desktop and Codex CLI, writes `config.toml`, and prepares the local `OPENAI_API_KEY`.
-- **Key management:** a settings modal for provider API keys and the Custom Provider — stored locally only.
+- **Key management:** a settings modal for built-in provider API keys — stored locally only.
 - **Proxy dashboard windows:** when switching to a proxy, its dashboard window opens if missing, or the existing window is focused/reused.
 - **Automatic backups** of `config.toml` and Exo Switch settings before each switch.
 - **Modern English UI** with the Cairo font, live progress steps, smooth animations, and no flicker.
@@ -34,15 +35,16 @@
 1. Download this repository (Download ZIP) or clone it.
 2. Open the folder and run **`Install.bat`**.
    - It creates an **Am-Kh Codex Switcher** shortcut on your Desktop and launches the app.
-3. Click **API Keys** in the top bar and add API keys for the providers you use (or configure the Custom Provider).
+3. Click **API Keys** in the top bar and add API keys for the built-in providers you use. To add your own provider, click the **Custom Provider** card at the bottom of the list and fill in the form.
 4. Click **Wire Codex** to detect Codex Desktop / Codex CLI on your machine and wire the configuration.
 5. Choose a **Proxy Engine** (Abdo Proxy or Exo Switch), a **Codex Target** (Desktop or Terminal), then click the provider you want.
 
 ## How It Works
 
-1. **API Keys / Custom Provider:**
-   - Enter your own API key for each of the five preset providers.
-   - Custom Provider: enter a name, Base URL (e.g. `https://api.example.com/v1`), model (default `gpt-6.3-astra`), and API key.
+1. **API Keys / Custom Providers:**
+   - Enter your own API key for each of the six built-in providers.
+   - Click the **Custom Provider** add card to open the form: name, Base URL (e.g. `https://api.example.com/v1`), API key, and model (default `gpt-6.3-astra`).
+   - Saving adds a new provider card before the add card; the add card stays at the bottom so you can add more custom providers at any time. Click a saved custom card to open the switch confirmation, or use its key button to edit or delete it.
 2. **Proxy Engine:**
    - **Abdo Proxy** on `127.0.0.1:8787` (requires Node.js).
    - **Exo Switch** on `127.0.0.1:8791` (Rust — downloaded automatically on first use).
@@ -50,7 +52,8 @@
 3. **Codex Target:**
    - **Codex Desktop:** closes the official desktop app if running and relaunches it with the new configuration.
    - **Codex Terminal (CLI):** opens a new terminal window running `codex` with the same `config.toml`.
-4. **Provider Selection:** updates `config.toml`, sets the proxy mode to the selected provider, launches the selected Codex target, and verifies sync.
+4. **Provider Selection:** updates `config.toml`, updates all existing Codex threads/chats to the selected provider and model, sets the proxy mode to the selected provider, launches the selected Codex target, and verifies sync.
+5. **Image Guard gateway:** Codex connects to `127.0.0.1:8790`, which forwards to the active proxy (Abdo or Exo) after compressing any oversized inline image.
 
 ## Where Data Is Stored
 
@@ -77,7 +80,7 @@ The **Wire Codex** button:
 
 ## Security Notes
 
-- Both proxies bind to `127.0.0.1` only.
+- Both proxies and the Image Guard gateway bind to `127.0.0.1` only.
 - Exo Switch runs with `--headless` and its no-failover settings are enforced on every switch.
 - Abdo Proxy runs from the bundled engine inside the app with a locally generated config based on your keys.
 - The app collects no telemetry or analytics.
