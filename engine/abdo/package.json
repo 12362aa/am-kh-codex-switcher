@@ -1,0 +1,35 @@
+{
+  "name": "abdo-proxy",
+  "version": "3.2.0",
+  "description": "Local retry proxy and dashboard for OpenAI-compatible agents, apps and SDKs using Responses or Chat Completions.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Abdelrhman (@abdelrhman0536 on Discord)",
+  "keywords": [
+    "codex",
+    "openai",
+    "responses-api",
+    "chat-completions",
+    "proxy",
+    "retry",
+    "sse",
+    "streaming",
+    "rate-limit",
+    "dashboard",
+    "zero-dependency"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "dashboard": "node src/dashboard.mjs",
+    "status": "node src/server.mjs --status",
+    "test": "node tests/proxy.test.mjs && node tests/integrity.test.mjs && node --test tests/updates.test.mjs",
+    "probe": "node scripts/probe.mjs",
+    "build:ps1": "node scripts/build-installer.mjs",
+    "check:syntax": "node --check src/server.mjs && node --check src/dashboard.mjs && node --check src/updates.mjs && node --check tests/updates.test.mjs && node --check tests/proxy.test.mjs && node --check scripts/probe.mjs && node --check scripts/check-leaks.mjs && node --check scripts/build-installer.mjs && node --check tests/integrity.test.mjs",
+    "check:leaks": "node scripts/check-leaks.mjs",
+    "check": "npm run check:syntax && npm run check:leaks && npm test"
+  }
+}

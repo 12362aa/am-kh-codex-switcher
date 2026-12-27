@@ -23,7 +23,7 @@ from pathlib import Path
 from urllib.parse import quote, urlparse
 
 APP_NAME = "Am-Kh Codex Switcher"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 BASE_DIR = Path(__file__).resolve().parent
 HOME = Path.home()
 DATA_DIR = Path(os.environ.get("AMKH_DATA_DIR") or (HOME / ".amkh-switcher"))
@@ -56,6 +56,7 @@ EXO_DIR = HOME / "ExoProxy"
 EXO_CONFIG = EXO_DIR / "proxy_config.json"
 EXO_INSTALL = Path(os.environ.get("LOCALAPPDATA", str(HOME / "AppData" / "Local"))) / "ExoSwitch"
 EXO_EXE = EXO_INSTALL / "exo-switch.exe"
+EXO_UI_EXE = EXO_INSTALL / "exo-switch-ui.exe"
 EXO_BASE_HOST = "http://127.0.0.1:8791"
 EXO_HEALTH = EXO_BASE_HOST + "/_api/health"
 EXO_STATE_URL = EXO_BASE_HOST + "/_api/state"
@@ -63,9 +64,10 @@ EXO_SETTINGS_URL = EXO_BASE_HOST + "/_api/settings"
 EXO_TOGGLE_URL = EXO_BASE_HOST + "/_api/toggle"
 EXO_DEFAULT_PREFIX = EXO_BASE_HOST + "/_api/default/"
 EXO_PROVIDER_URL = EXO_BASE_HOST + "/_api/provider"
-EXO_RELEASE_ZIP = "https://github.com/Exortal/exo-switch/releases/download/v2.0.0/exo-switch-v2.0.0-windows-x64.zip"
-EXO_ZIP_SHA256 = "ab6d8adf44d33e5353054a80d9202a3b2daf583d550a0111ad7e4f9cb6669ba8"
-EXO_EXE_SHA256 = "99fd3b212b06d585482040263b89ff8186b2c0cf9f244ad17a576c8d97742002"
+EXO_RELEASE_ZIP = "https://github.com/Exortal/exo-switch/releases/download/v2.0.4/exo-switch-v2.0.4-windows-x64.zip"
+EXO_ZIP_SHA256 = "7828097260722e5dc90470cb4cade64c51af8d68e15c4dc5fb188ecdc43bfd35"
+EXO_EXE_SHA256 = "92deffd6bd6e559e281e66220ba00ed59cb24689cc92998ef93c23be350040ab"
+EXO_UI_EXE_SHA256 = "05e4fafc4f0c492cfa1cd11719e27a034bacdf30d672550d9c4f62bce7ce6faf"
 
 GUARD_PORT = int(os.environ.get("AMKH_GUARD_PORT") or "8790")
 GUARD_BASE = f"http://127.0.0.1:{GUARD_PORT}"
@@ -840,11 +842,23 @@ def write_abdo_config(provs, mode):
         "defaultMode": mode,
         "blockedModels": ["gpt-6-luna"],
         "modes": modes,
+        "headerTimeoutMs": 180000,
+        "precommitStallTimeoutMs": 120000,
+        "heartbeatIntervalMs": 5000,
+        "earlyHeadersGraceMs": 3000,
+        "backoffInitialMs": 500,
+        "backoffMaxMs": 5000,
+        "backoffJitter": 0.25,
+        "retryAfterMaxMs": 60000,
+        "logFile": "proxy.log",
         "blockModelFallback": True,
         "requireResponseModel": True,
         "allowModelRewrites": False,
         "inspectFullStream": True,
         "directOpenAIOnly": False,
+        "quarantineOnConflict": True,
+        "maxStreamEvents": 50000,
+        "pricing": [],
         "followActiveProvider": False,
         "syncCodexConfig": False,
         "configureCodex": False,
@@ -1016,13 +1030,22 @@ def ensure_exo_installed():
         if EXO_EXE.exists():
             try:
                 if sha256_file(EXO_EXE).lower() == EXO_EXE_SHA256:
+                    if not EXO_UI_EXE.exists():
+                        try:
+                            cache_zip = DATA_DIR / "cache" / "exo-switch-v2.0.4.zip"
+                            if cache_zip.exists() and sha256_file(cache_zip).lower() == EXO_ZIP_SHA256:
+                                with zipfile.ZipFile(cache_zip) as z:
+                                    with z.open("exo-switch-ui.exe") as src, open(EXO_UI_EXE, "wb") as dst:
+                                        shutil.copyfileobj(src, dst)
+                        except Exception:
+                            pass
                     return EXO_EXE
             except Exception:
                 pass
         EXO_INSTALL.mkdir(parents=True, exist_ok=True)
         cache = DATA_DIR / "cache"
         cache.mkdir(parents=True, exist_ok=True)
-        zip_path = cache / "exo-switch-v2.0.0.zip"
+        zip_path = cache / "exo-switch-v2.0.4.zip"
         if not zip_path.exists() or sha256_file(zip_path).lower() != EXO_ZIP_SHA256:
             req = urllib.request.Request(EXO_RELEASE_ZIP, headers={"User-Agent": "Am-Kh-Codex-Switcher"})
             with urllib.request.urlopen(req, timeout=180) as r, open(zip_path, "wb") as f:
@@ -1033,13 +1056,28 @@ def ensure_exo_installed():
             with z.open("exo-switch.exe") as src, open(EXO_EXE, "wb") as dst:
                 shutil.copyfileobj(src, dst)
             try:
-                with z.open("assets/icon.ico") as src, open(EXO_INSTALL / "icon.ico", "wb") as dst:
+                with z.open("exo-switch-ui.exe") as src, open(EXO_UI_EXE, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+            except Exception:
+                pass
+            for icon_name in ("icon.ico", "assets/icon.ico"):
+                try:
+                    with z.open(icon_name) as src, open(EXO_INSTALL / "icon.ico", "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+                    break
+                except Exception:
+                    continue
+            try:
+                with z.open("LICENSE") as src, open(EXO_INSTALL / "LICENSE", "wb") as dst:
                     shutil.copyfileobj(src, dst)
             except Exception:
                 pass
         if sha256_file(EXO_EXE).lower() != EXO_EXE_SHA256:
             EXO_EXE.unlink(missing_ok=True)
             raise RuntimeError("exo-switch.exe failed SHA-256 verification")
+        if EXO_UI_EXE.exists() and sha256_file(EXO_UI_EXE).lower() != EXO_UI_EXE_SHA256:
+            EXO_UI_EXE.unlink(missing_ok=True)
+            raise RuntimeError("exo-switch-ui.exe failed SHA-256 verification")
         return EXO_EXE
 
 
@@ -1605,6 +1643,23 @@ def ensure_proxy_window(proxy, focus_existing=True):
                     focus_window(w["hwnd"], w["pid"])
                 return {"action": "focused" if focus_existing else "already-open", "title": w["title"], "pid": w["pid"]}
 
+    # Prefer Exo Switch's native Tauri window when available (v2.0.4+).
+    if proxy == "exo" and EXO_UI_EXE.exists():
+        try:
+            subprocess.Popen([str(EXO_UI_EXE)], cwd=str(EXO_INSTALL),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+            deadline = time.time() + 8
+            while time.time() < deadline:
+                time.sleep(0.5)
+                wins = enum_windows()
+                w = find_proxy_window(wins)
+                if w:
+                    if focus_existing:
+                        focus_window(w["hwnd"], w["pid"])
+                    return {"action": "opened", "title": w["title"], "pid": w["pid"]}
+        except Exception:
+            pass
+
     browser = find_browser()
     if not browser:
         raise RuntimeError("Could not find Edge/Chrome to open the proxy window")
@@ -1833,6 +1888,7 @@ def get_status():
             "meta": PROXY_META,
             "abdo": {
                 "running": abdo_running, "mode": abdo_mode,
+                "version": abdo_h.get("version") if abdo_running else None,
                 "upstream": abdo_h.get("upstream") if abdo_running else None,
                 "nodeAvailable": bool(node), "dashboardRunning": abdo_dashboard_health(),
             },
@@ -1859,6 +1915,7 @@ def get_status():
         },
         "synced": synced,
         "envMatches": env_matches,
+        "guard": {"running": guard_health(), "port": GUARD_PORT},
         "providers": pub,
         "configPath": str(CONFIG_TOML),
         "shortcutExists": True,
@@ -2193,7 +2250,7 @@ def perform_switch(job: Job, proxy: str, mode: str, target: str):
 # HTTP API
 # ---------------------------------------------------------------------------
 class Handler(BaseHTTPRequestHandler):
-    server_version = "AmKhCodexSwitcher/1.0"
+    server_version = "AmKhCodexSwitcher/1.2"
 
     def log_message(self, fmt, *args):
         pass

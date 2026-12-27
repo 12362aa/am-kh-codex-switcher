@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-/** Abdo Proxy 2.1.1 | Local Responses and Chat Completions relay. */
+/** Abdo Proxy 3.2.0 | Local Responses and Chat Completions relay. */
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -27,6 +28,9 @@ const DEFAULTS = {
   allowModelRewrites: false,
   inspectFullStream: true,
   directOpenAIOnly: false,
+  quarantineOnConflict: true,
+  maxStreamEvents: 50000,
+  pricing: [],
   maxResponseBytes: 32 * 1024 * 1024,
   // Max time to wait for upstream response headers for one attempt.
   headerTimeoutMs: 180000,
@@ -265,10 +269,15 @@ function loadConfig() {
   if (env.CHATFLOWAI_PROXY_LOG) cfg.logFile = env.CHATFLOWAI_PROXY_LOG;
   if (env.CHATFLOWAI_BLOCK_MODEL_FALLBACK !== undefined) cfg.blockModelFallback = !/^(0|false|no|off)$/i.test(env.CHATFLOWAI_BLOCK_MODEL_FALLBACK);
   if (env.CHATFLOWAI_REQUIRE_RESPONSE_MODEL !== undefined) cfg.requireResponseModel = !/^(0|false|no|off)$/i.test(env.CHATFLOWAI_REQUIRE_RESPONSE_MODEL);
-  for (const key of ['blockModelFallback', 'requireResponseModel', 'allowModelRewrites', 'inspectFullStream', 'directOpenAIOnly']) {
+  for (const key of ['blockModelFallback', 'requireResponseModel', 'allowModelRewrites', 'inspectFullStream', 'directOpenAIOnly','quarantineOnConflict']) {
     if (typeof cfg[key] !== 'boolean') throw new Error(key + ' must be a boolean');
   }
   if (cfg.directOpenAIOnly) Object.assign(cfg, exactPolicy());
+  if (!Number.isSafeInteger(cfg.maxStreamEvents) || cfg.maxStreamEvents < 1) throw new Error('Invalid maxStreamEvents');
+  if (!Array.isArray(cfg.pricing) || cfg.pricing.some(p => !p || typeof p.provider !== 'string' ||
+      typeof p.model !== 'string' || ![p.input,p.output,p.cached ?? p.input].every(v => Number.isFinite(v) && v >= 0))) {
+    throw new Error('Invalid pricing. Set provider, model and USD per million input and output tokens.');
+  }
   if (!Number.isSafeInteger(cfg.maxResponseBytes) || cfg.maxResponseBytes < 1) throw new Error('Invalid maxResponseBytes');
   // Optional tuning overrides (useful for tests).
   if (env.CHATFLOWAI_HEARTBEAT_MS) cfg.heartbeatIntervalMs = Number(env.CHATFLOWAI_HEARTBEAT_MS);
@@ -332,6 +341,56 @@ function loadConfig() {
 }
 
 const cfg = loadConfig();
+
+// Holds follow the endpoint across provider renames. Persist only opaque
+// endpoint IDs and incident references, separately from provider credentials.
+const holdFile = cfg.configPath + '.holds.json';
+const routeId = mode => crypto.createHash('sha256').update(new URL(mode.baseUrl).href.toLowerCase()).digest('hex');
+const holds = new Map();
+let holdsSaved = true;
+if (fs.existsSync(holdFile)) {
+  let saved;
+  try { saved = JSON.parse(fs.readFileSync(holdFile,'utf8')); } catch { throw Error('Unreadable provider holds file'); }
+  if (!Array.isArray(saved)) throw Error('Invalid provider holds file');
+  for (const entry of saved) {
+    if (!/^[a-f0-9]{64}$/.test(entry?.route) || !/^[a-f0-9]{8}$/.test(entry?.id) ||
+        !Number.isSafeInteger(entry?.at) || entry.at < 0) throw Error('Invalid provider hold');
+    holds.set(entry.route, {id:entry.id, at:entry.at});
+  }
+}
+function saveHolds() {
+  const tmp = holdFile + '.' + process.pid + '.tmp';
+  try {
+    const records = Array.from(holds, ([route, record]) => ({route, ...record}));
+    fs.writeFileSync(tmp, JSON.stringify(records), {mode:0o600});
+    fs.renameSync(tmp, holdFile);
+    return true;
+  } catch {
+    try { fs.unlinkSync(tmp); } catch {}
+    return false;
+  }
+}
+function holdEndpoint(mode, stats) {
+  const route = routeId(mode);
+  if (!cfg.quarantineOnConflict) return;
+  if (holds.has(route)) {
+    if (!holdsSaved) holdsSaved = saveHolds();
+    return;
+  }
+  holds.set(route, {id:stats.id, at:Date.now()});
+  holdsSaved = saveHolds();
+  logEvent({event:'provider_held', mode:mode.name, id:stats.id, persisted:holdsSaved});
+}
+function recordUsage(stats, usage) {
+  if (!usage || typeof usage !== 'object') return;
+  const input = usage.input_tokens ?? usage.prompt_tokens;
+  const output = usage.output_tokens ?? usage.completion_tokens;
+  const cached = usage.input_tokens_details?.cached_tokens ?? usage.prompt_tokens_details?.cached_tokens ?? 0;
+  if (![input,output,cached].every(v => Number.isSafeInteger(v) && v >= 0) || cached > input) return;
+  const rates = cfg.pricing.find(p => p.provider === stats.mode && p.model === stats.upstreamModel);
+  const usd = rates ? ((input-cached)*rates.input + cached*(rates.cached ?? rates.input) + output*rates.output)/1e6 : null;
+  stats.usage = {input, output, cached, usd};
+}
 
 // Default mode for /v1/* requests; switchable at runtime for NEW requests via
 // POST /__chatflowai/mode {"name":"..."} (in-flight requests keep the mode
@@ -563,6 +622,7 @@ function exactPolicy() {
 }
 
 function policyForModel(mode, requestedModel, upstreamModel, { hasBody = false, hasJsonBody = false } = {}) {
+  if (hasBody && holds.has(routeId(mode))) return rejectPolicy('provider_held');
   const blocked = effectiveBlockedModels(mode);
   const reqKey = canonicalModel(requestedModel);
   const upKey = canonicalModel(upstreamModel);
@@ -607,6 +667,7 @@ function rejectPolicy(rule) {
 }
 
 function modelBlockedMessage(mode, requestedModel, upstreamModel, decision) {
+  if (decision.rule === 'provider_held') return 'Provider quarantined after a model conflict. Review the incident in Integrity before resuming.';
   const allowed = mode.allowedModels?.length ? ` Allowed models: ${mode.allowedModels.join(', ')}.` : '';
   if (decision.rule === 'direct_only') return 'Direct-only mode requires https://api.openai.com/v1 and TLS verification.';
   if (decision.rule === 'rewrite_disabled') return 'Exact model required. Choose the configured model or remove the fixed model or alias.';
@@ -645,12 +706,13 @@ const MODEL_KEYS = new Set([
   'resolvedmodelid', 'upstreammodelid', 'servedmodelid', 'backendmodelid', 'routedmodelid',
   'selectedmodelid', 'providermodelid', 'deploymentmodelid', 'modelalias', 'basemodel',
   'upstreammodel', 'responsemodel', 'routedmodel', 'backendmodel', 'providermodel',
-  'inferencemodel', 'deploymentmodel', 'modelversion', 'modelactual', 'actualmodelid', 'realmodel', 'originmodel', 'resolvedmodel', 'usedmodel', 'modelused', 'effectivemodel', 'selectedmodel',
+  'inferencemodel', 'deploymentmodel', 'modelversion', 'modelactual', 'actualmodelid', 'realmodel', 'realmodelid', 'effectivemodelid', 'finalmodel', 'finalmodelid', 'executedmodel', 'executedmodelid', 'originmodel', 'resolvedmodel', 'usedmodel', 'modelused', 'effectivemodel', 'selectedmodel',
 ]);
-const ROUTE_KEYS = new Set(['response', 'data', 'result', 'metadata', 'meta', 'routing', 'route', 'provider', 'usage', 'system', 'deployment', 'choices', 'upstream', 'gateway', 'backend', 'inference', 'router', 'modelinfo', 'providerinfo', 'responsemetadata', 'providermetadata']);
+const ROUTE_KEYS = new Set(['response', 'data', 'result', 'metadata', 'meta', 'routing', 'route', 'provider', 'usage', 'system', 'deployment', 'choices', 'upstream', 'gateway', 'backend', 'inference', 'router', 'modelinfo', 'providerinfo', 'responsemetadata', 'providermetadata', 'routingmetadata', 'routinginfo', 'routingdetails', 'routinghistory', 'modelrouting', 'modelmetadata', 'upstreammetadata']);
 const normalizedField = key => key.toLowerCase().replace(/[-_]/g, '');
 const noFallback = value => value == null || value === false || value === 0 ||
   (typeof value === 'string' && /^(false|0|no|none|off|null|-)$/i.test(value.trim()));
+const routingSignal = field => field.includes('fallback') || ['rerouted','modelsubstituted','modelrewritten','failover','failoverused','usedfailover','usedbackup','modeldowngraded','downgraded','autofailover'].includes(field);
 const invalidReport = source => ({ source, unverified: true });
 
 function inspectModel(value, expected, state, path = '', depth = 0) {
@@ -659,7 +721,7 @@ function inspectModel(value, expected, state, path = '', depth = 0) {
   for (const [key, item] of Object.entries(value)) {
     const field = normalizedField(key);
     const source = path + key;
-    if ((field.includes('fallback') || ['rerouted','modelsubstituted','modelrewritten','failover','failoverused'].includes(field)) && !noFallback(item)) {
+    if (routingSignal(field) && !noFallback(item)) {
       return { source, reason: 'the provider signalled fallback routing' };
     }
     if (MODEL_KEYS.has(field)) {
@@ -678,7 +740,7 @@ function fallbackHeaderReason(res, expected) {
   for (const [name, value] of res.headers) {
     const field = normalizedField(name.replace(/^(?:x-)?(?:openai-|litellm-|llm-|gateway-|openrouter-)?/i, ''));
     const source = 'header:' + name;
-    if ((field.includes('fallback') || ['rerouted','modelsubstituted','modelrewritten','failover','failoverused'].includes(field)) && !noFallback(value)) {
+    if (routingSignal(field) && !noFallback(value)) {
       return { source, reason: 'the provider sent a fallback header' };
     }
     if (MODEL_KEYS.has(field) && value !== expected) return { source, actual: value.slice(0, 160) };
@@ -720,6 +782,7 @@ function checkJsonResponse(buf, expected, requireModel, stats) {
   if (conflict) return conflict;
   if (payload.model === expected) stats.reportedModel = payload.model;
   else if (requireModel) return invalidReport('response_body');
+  recordUsage(stats, payload.usage);
   return null;
 }
 
@@ -740,14 +803,23 @@ function fallbackBlockMessage(modeName, expectedModel, detail) {
 }
 
 
-function applyFallbackStats(stats, detail, message) {
+function applyFallbackStats(stats, detail, message, mode) {
+  stats.evidenceSource = detail.source;
+  if (!detail.unverified) {
+    holdEndpoint(mode, stats);
+    if (holds.has(routeId(mode))) {
+      const original = holds.get(routeId(mode));
+      logEvent({event:'provider_conflict_while_held', mode:mode.name, id:stats.id,
+        originalIncident:original.id, actualModel:detail.actual || null, source:detail.source || null});
+    }
+  }
   stats.outcome = 'model_fallback_blocked';
   stats.policyRule = detail?.unverified ? 'model_unverified' : 'model_fallback';
   stats.policyCode = 'model_fallback_blocked';
   stats.reportedModel = detail?.actual || undefined;
   stats.blockedBy = detail?.actual || undefined;
   stats.blockReason = message;
-  stats.statuses.push('fallback_blocked');
+  recordStatus(stats, 'fallback_blocked');
 }
 
 function logFallbackBlocked(stats, modeName, expectedModel, detail, message, extra = {}) {
@@ -783,15 +855,18 @@ function publicModeInfo() {
     headerNames: u.headers ? Object.keys(u.headers) : [],
     hasToken: !!u.bearerToken,
     active: u.name === active.name,
+    hold: holds.get(routeId(u)) || null,
   }));
   return {
-    version: '2.1.1',
+    version: '3.2.0',
     inFlight: inFlight.size,
     integrity: {
       enabled: cfg.blockModelFallback, requireModel: cfg.requireResponseModel,
       fullStream: cfg.inspectFullStream, rewrites: cfg.allowModelRewrites,
       directOnly: cfg.directOpenAIOnly, direct: isDirect(active),
       followActive: cfg.followActiveProvider === true,
+      quarantine:cfg.quarantineOnConflict, holdsSaved,
+      maxStreamEvents:cfg.maxStreamEvents,
     },
     mode: active.name,
     model: active.model || null,
@@ -1239,7 +1314,7 @@ function syncCodexConfig(by = 'auto') {
 try {
   // Simple size-based rotation at startup (keep one previous log).
   const st = fs.statSync(cfg.logPath);
-  if (st.size > 5 * 1024 * 1024) fs.renameSync(cfg.logPath, `${cfg.logPath}.1`);
+  if (!process.argv.includes('--status') && st.size > 5 * 1024 * 1024) fs.renameSync(cfg.logPath, `${cfg.logPath}.1`);
 } catch {
   /* no existing log */
 }
@@ -1371,10 +1446,10 @@ const SKIP_REQUEST_HEADERS = new Set([
   'expect',
 ]);
 
-function buildUpstreamHeaders(req, bodyLen, upstream) {
+function buildUpstreamHeaders(req, bodyLen, upstream, { decompressed = false } = {}) {
   const out = {};
   for (const [k, v] of Object.entries(req.headers)) {
-    if (SKIP_REQUEST_HEADERS.has(k.toLowerCase())) continue;
+    if (SKIP_REQUEST_HEADERS.has(k.toLowerCase()) || (decompressed && k.toLowerCase() === 'content-encoding')) continue;
     out[k] = Array.isArray(v) ? v.join(', ') : v;
   }
   if (upstream?.bearerToken) {
@@ -1388,6 +1463,11 @@ function buildUpstreamHeaders(req, bodyLen, upstream) {
     for (const [name, value] of Object.entries(upstream.headers)) {
       for (const k of Object.keys(out)) if (k.toLowerCase() === name.toLowerCase()) delete out[k];
       out[name] = value;
+    }
+  }
+  if (decompressed) {
+    for (const key of Object.keys(out)) {
+      if (/^(content-encoding|content-length|content-md5|content-digest|repr-digest|digest)$/i.test(key)) delete out[key];
     }
   }
   if (bodyLen > 0 && !out['content-type'] && !out['Content-Type']) out['content-type'] = 'application/json';
@@ -1454,6 +1534,29 @@ async function readRequestBody(req, maxBytes) {
     chunks.push(chunk);
   }
   return Buffer.concat(chunks);
+}
+
+const requestCodecs = new Map([
+  ['gzip', zlib.gunzip], ['x-gzip', zlib.gunzip], ['deflate', zlib.inflate],
+  ['br', zlib.brotliDecompress], ['zstd', zlib.zstdDecompress],
+].filter(([, decode]) => typeof decode === 'function'));
+
+async function decodeRequestBody(body, encoding, maxBytes) {
+  const codec = String(encoding ?? '').trim().toLowerCase();
+  if (!codec || codec === 'identity') return { body, decompressed: false };
+  const decode = requestCodecs.get(codec);
+  if (!decode) throw Object.assign(new Error('unsupported content encoding'), { code: 'UNSUPPORTED_CONTENT_ENCODING' });
+  try {
+    const decoded = await new Promise((resolve, reject) => {
+      decode(body, { maxOutputLength: maxBytes }, (err, data) => err ? reject(err) : resolve(data));
+    });
+    return { body: decoded, decompressed: true };
+  } catch (err) {
+    if (err.code === 'ERR_BUFFER_TOO_LARGE') {
+      throw Object.assign(new Error('decompressed request body too large'), { code: 'BODY_TOO_LARGE' });
+    }
+    throw Object.assign(new Error('invalid compressed request body'), { code: 'INVALID_CONTENT_ENCODING' });
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1569,12 +1672,13 @@ function parseStreamFlag(method, pathname, bodyBuf) {
     const j = parseStrictJson(new TextDecoder('utf-8', { fatal: true }).decode(bodyBuf));
     const routingOverride = (obj, depth = 0) => obj && typeof obj === 'object' && Object.entries(obj).some(([k,v]) => {
       const field = normalizedField(k);
-      return depth > 12 || (field.includes('fallback') && !noFallback(v)) || field === 'models' ||
+      return depth > 12 || (routingSignal(field) && !noFallback(v)) || field === 'models' ||
         (MODEL_KEYS.has(field) && v !== j.model) || (field === 'route' && !noFallback(v)) ||
         ((ROUTE_KEYS.has(field) || Array.isArray(obj) || field === 'extrabody') && routingOverride(v, depth + 1));
     });
     const fallback = j && routingOverride(j);
-    return { isStreaming: j?.stream === true, model: typeof j?.model === 'string' ? j.model : '', isJson: !!j, fallback };
+    return { isStreaming: j?.stream === true, model: typeof j?.model === 'string' ? j.model : '', isJson: !!j, fallback,
+      historyItems: Array.isArray(j?.input) ? j.input.length : Array.isArray(j?.messages) ? j.messages.length : undefined };
   } catch {
     return { isStreaming: false, model: '', isJson: false };
   }
@@ -1583,6 +1687,24 @@ function parseStreamFlag(method, pathname, bodyBuf) {
 // ---------------------------------------------------------------------------
 // Streaming proxy (SSE)
 // ---------------------------------------------------------------------------
+// A parallel request can quarantine the endpoint while this call is backing off.
+function stopIfHeld(stats, mode, res) {
+  if (stats.method !== 'POST' || !holds.has(routeId(mode))) {
+    stats.usage = undefined;
+    return false;
+  }
+  const code = 'provider_held';
+  const message = 'Provider quarantined. Review the incident in Integrity.';
+  stats.outcome = 'model_not_allowed';
+  stats.policyRule = code;
+  stats.error = message;
+  stats.httpStatusToClient = res.headersSent ? 200 : 503;
+  const payload = {type:'error',error:{type:'proxy_error',code,message}};
+  if (res.headersSent) res.end('event: error\ndata: ' + JSON.stringify(payload) + '\n\n');
+  else sendJson(res,503,payload);
+  return true;
+}
+
 async function relayStreaming(ctx, req, res, bodyBuf) {
   const { stats, clientAbort, mode: up } = ctx;
   let clientHeadSent = false;
@@ -1606,7 +1728,7 @@ async function relayStreaming(ctx, req, res, bodyBuf) {
 
   function blockFallback(detail, phase = 'pre_commit') {
     const message = fallbackBlockMessage(up.name, expectedModel, detail);
-    applyFallbackStats(stats, detail, message);
+    applyFallbackStats(stats, detail, message, up);
     if (phase === 'mid_stream') stats.outcome = 'model_fallback_blocked_mid_stream';
     logFallbackBlocked(stats, up.name, expectedModel, detail, message, { phase });
     if (!clientHeadSent && !res.headersSent) {
@@ -1765,6 +1887,7 @@ async function relayStreaming(ctx, req, res, bodyBuf) {
 
   try {
     while (!clientGone()) {
+      if (stopIfHeld(stats, up, res)) return;
       attempt++;
       terminalSeen = false;
       terminalType = '';
@@ -1772,7 +1895,7 @@ async function relayStreaming(ctx, req, res, bodyBuf) {
       stats.mode = up.name;
       stats.upstream = up.name;
       const target = buildTargetUrl(req.url, up);
-      const upstreamHeaders = buildUpstreamHeaders(req, bodyBuf.length, up);
+      const upstreamHeaders = buildUpstreamHeaders(req, bodyBuf.length, up, { decompressed: Boolean(ctx.decompressed) });
       const tAttempt = nowMs();
       const { ac, unlink } = makeRequestAbort(ctx);
       const headerTimer = setTimeout(() => {
@@ -1796,7 +1919,8 @@ async function relayStreaming(ctx, req, res, bodyBuf) {
         const code = e?.cause?.code || e?.code || e?.name || 'fetch_error';
         const msg = e?.cause?.message || e?.message || String(e);
         lastFailure = code === 'HEADER_TIMEOUT' ? msg : `network error ${code}`;
-        stats.statuses.push(`ERR:${code}`);
+        recordStatus(stats, `ERR:${code}`);
+        if (stopIfHeld(stats, up, res)) return;
         logEvent({ id: stats.id, event: 'retry', attempt, mode: up.name, model: stats.model, reason: lastFailure, detail: msg.slice(0, 160), ms: Math.round(nowMs() - tAttempt) });
         enterEarlySse(lastFailure);
         await sleep(backoffDelay(stats.retries + 1), clientAbort.signal);
@@ -1815,11 +1939,12 @@ async function relayStreaming(ctx, req, res, bodyBuf) {
         if (clientGone()) break;
         const parsed = parseErrorBody(text);
         const code = parsed.code || parsed.type || '';
-        stats.statuses.push(summarizeErrorText(status, text));
+        recordStatus(stats, summarizeErrorText(status, text));
 
         if (isRetryableStatus(status) || isRetryableErrorCode(parsed.error)) {
           const retryAfter = upstreamRes.headers.get('retry-after');
           lastFailure = summarizeErrorText(status, text) + (parsed.message ? ` "${parsed.message.slice(0, 80)}"` : '');
+          if (stopIfHeld(stats, up, res)) return;
           logEvent({ id: stats.id, event: 'retry', attempt, mode: up.name, model: stats.upstreamModel || stats.model, status, code, reason: parsed.message.slice(0, 120), ms: Math.round(nowMs() - tAttempt) });
           enterEarlySse(lastFailure);
           const delay = backoffDelay(stats.retries + 1, retryAfter);
@@ -1934,6 +2059,8 @@ async function relayStreaming(ctx, req, res, bodyBuf) {
       let completeEnvelope = false;
       let chatChunkSeen = false;
       let responseId;
+      let lastSequence;
+      stats.frames = 0;
       let fingerprint;
       let retryThisAttempt = null;
       let conflict = null;
@@ -1951,7 +2078,7 @@ async function relayStreaming(ctx, req, res, bodyBuf) {
           committed = true;
           stats.tFirstContent = nowMs() - stats.t0;
           stats.commitEvent = firstType;
-          stats.statuses.push(String(status));
+          recordStatus(stats, String(status));
           stopHeartbeat();
           openSseHeaders(upstreamRes);
         }
@@ -1986,6 +2113,18 @@ async function relayStreaming(ctx, req, res, bodyBuf) {
                 conflict = invalidReport('invalid_event');
                 break;
               }
+              if (ev.dataText && ++stats.frames > cfg.maxStreamEvents) {
+                conflict = invalidReport('stream_event_limit');
+                break;
+              }
+              const seq = ev.json?.sequence_number;
+              if (seq !== undefined) {
+                if (!Number.isSafeInteger(seq) || seq < 0 || (lastSequence !== undefined && seq <= lastSequence)) {
+                  conflict = invalidReport('stream_sequence');
+                  break;
+                }
+                lastSequence = seq;
+              }
               const state = {};
               conflict = inspectModel(ev.json, expectedModel, state);
               if (conflict) break;
@@ -2000,6 +2139,8 @@ async function relayStreaming(ctx, req, res, bodyBuf) {
               responseId ??= id;
               fingerprint ??= fp;
               const finalResponse = ['response.completed', 'response.incomplete'].includes(ev.type);
+              if (finalResponse) recordUsage(stats, ev.json?.response?.usage);
+              if (chat && ev.json?.usage) recordUsage(stats, ev.json.usage);
               if (chat && Array.isArray(ev.json?.choices) && ev.json.choices.length) chatChunkSeen = true;
               if ((chat && doneMarker && chatChunkSeen) || (!chat && finalResponse)) completeEnvelope = true;
               if (requireModel && ((chat && ev.json?.choices?.length && ev.json.model !== expectedModel) ||
@@ -2067,7 +2208,8 @@ async function relayStreaming(ctx, req, res, bodyBuf) {
         // If upstream sent only prelude events and the stream ended (done)
         // or stalled/failed, nothing was shown to Codex: retry cleanly.
         lastFailure = retryThisAttempt.reason;
-        stats.statuses.push(`${status}:${retryThisAttempt.code || 'retry'}`);
+        recordStatus(stats, `${status}:${retryThisAttempt.code || 'retry'}`);
+        if (stopIfHeld(stats, up, res)) return;
         logEvent({ id: stats.id, event: 'retry', attempt, mode: up.name, model: stats.upstreamModel || stats.model, status, reason: lastFailure, detail: retryThisAttempt.detail, ms: Math.round(nowMs() - tAttempt) });
         enterEarlySse(lastFailure);
         await sleep(backoffDelay(stats.retries + 1), clientAbort.signal);
@@ -2085,7 +2227,8 @@ async function relayStreaming(ctx, req, res, bodyBuf) {
         } catch {}
         if (clientGone()) break;
         lastFailure = 'premature EOF before any content';
-        stats.statuses.push(`${status}:empty_stream`);
+        recordStatus(stats, `${status}:empty_stream`);
+        if (stopIfHeld(stats, up, res)) return;
         logEvent({ id: stats.id, event: 'retry', attempt, mode: up.name, model: stats.upstreamModel || stats.model, status, reason: lastFailure, ms: Math.round(nowMs() - tAttempt) });
         enterEarlySse(lastFailure);
         await sleep(backoffDelay(stats.retries + 1), clientAbort.signal);
@@ -2136,7 +2279,7 @@ async function relayBuffered(ctx, req, res, bodyBuf) {
   const { stats, clientAbort, mode: up } = ctx;
   const method = req.method || 'GET';
   const target = buildTargetUrl(req.url, up);
-  const upstreamHeaders = buildUpstreamHeaders(req, bodyBuf.length, up);
+  const upstreamHeaders = buildUpstreamHeaders(req, bodyBuf.length, up, { decompressed: Boolean(ctx.decompressed) });
   const expectedModel = stats.upstreamModel || up.model || stats.model;
   const guardModel = cfg.blockModelFallback !== false && method === 'POST' && !!expectedModel;
   const requireModel = guardModel && cfg.requireResponseModel !== false;
@@ -2144,6 +2287,7 @@ async function relayBuffered(ctx, req, res, bodyBuf) {
 
   try {
     while (!clientAbort.signal.aborted) {
+      if (stopIfHeld(stats, up, res)) return;
       stats.attempts++;
       stats.mode = up.name;
       stats.upstream = up.name;
@@ -2172,7 +2316,8 @@ async function relayBuffered(ctx, req, res, bodyBuf) {
         const code = e?.cause?.code || e?.code || e?.name || 'fetch_error';
         const msg = e?.cause?.message || e?.message || String(e);
         lastErrorText = code === 'HEADER_TIMEOUT' ? msg : `network error ${code}`;
-        stats.statuses.push(`ERR:${code}`);
+        recordStatus(stats, `ERR:${code}`);
+        if (stopIfHeld(stats, up, res)) return;
         logEvent({ id: stats.id, event: 'retry', attempt, mode: up.name, model: stats.upstreamModel || stats.model, reason: lastErrorText, detail: msg.slice(0, 160), ms: Math.round(nowMs() - tAttempt) });
         await sleep(backoffDelay(stats.retries + 1), clientAbort.signal);
         stats.retries++;
@@ -2190,7 +2335,8 @@ async function relayBuffered(ctx, req, res, bodyBuf) {
           unlink();
           if (clientAbort.signal.aborted) break;
           lastErrorText = `body read error ${e?.code || e?.name || 'error'}`;
-          stats.statuses.push('ERR:body_read');
+          recordStatus(stats, 'ERR:body_read');
+          if (stopIfHeld(stats, up, res)) return;
           logEvent({ id: stats.id, event: 'retry', attempt, mode: up.name, model: stats.upstreamModel || stats.model, reason: lastErrorText, ms: Math.round(nowMs() - tAttempt) });
           await sleep(backoffDelay(stats.retries + 1), clientAbort.signal);
           stats.retries++;
@@ -2202,7 +2348,7 @@ async function relayBuffered(ctx, req, res, bodyBuf) {
             fallbackHeaderReason(upstreamRes, expectedModel) || checkJsonResponse(buf, expectedModel, requireModel, stats);
           if (detail) {
             const message = fallbackBlockMessage(up.name, expectedModel, detail);
-            applyFallbackStats(stats, detail, message);
+            applyFallbackStats(stats, detail, message, up);
             logFallbackBlocked(stats, up.name, expectedModel, detail, message, { phase: 'buffered' });
             stats.httpStatusToClient = 502;
             sendJson(res, 502, {
@@ -2232,6 +2378,7 @@ async function relayBuffered(ctx, req, res, bodyBuf) {
           res.writeHead(upstreamRes.status, outHeaders);
           res.end(buf);
         } catch {}
+        recordStatus(stats, String(upstreamRes.status));
         stats.outcome = 'ok';
         stats.httpStatusToClient = upstreamRes.status;
         stats.bytesToClient = buf.length;
@@ -2244,13 +2391,15 @@ async function relayBuffered(ctx, req, res, bodyBuf) {
       const parsed = parseErrorBody(text);
       if (isRetryableStatus(upstreamRes.status) || isRetryableErrorCode(parsed.error)) {
         lastErrorText = summarizeErrorText(upstreamRes.status, text);
-        stats.statuses.push(lastErrorText);
+        recordStatus(stats, lastErrorText);
+        if (stopIfHeld(stats, up, res)) return;
         logEvent({ id: stats.id, event: 'retry', attempt, mode: up.name, model: stats.upstreamModel || stats.model, status: upstreamRes.status, reason: lastErrorText, ms: Math.round(nowMs() - tAttempt) });
         await sleep(backoffDelay(stats.retries + 1, upstreamRes.headers.get('retry-after')), clientAbort.signal);
         stats.retries++;
         continue;
       }
 
+      recordStatus(stats, String(upstreamRes.status));
       // Non-retryable error for the selected mode: relay untouched.
       logEvent({
         id: stats.id,
@@ -2294,6 +2443,12 @@ const counters = {
 };
 let lastSummary = null;
 
+// Keep per-request memory bounded even during prolonged outages.
+function recordStatus(stats, status) {
+  if (stats.statuses.length >= 128) stats.statuses.shift();
+  stats.statuses.push(status);
+}
+
 function compactSummary(stats) {
   return {
     id: stats.id,
@@ -2306,6 +2461,9 @@ function compactSummary(stats) {
     upstream: stats.upstream || undefined,
     requestedMode: stats.requestedMode || undefined,
     stream: stats.stream,
+    requestEncoding: stats.requestEncoding,
+    requestBytes: stats.requestBytes,
+    historyItems: stats.historyItems,
     outcome: stats.outcome || 'unknown',
     attempts: stats.attempts,
     retries: stats.retries,
@@ -2322,6 +2480,9 @@ function compactSummary(stats) {
     error: stats.error,
     reportedModel: stats.reportedModel,
     inspection: stats.inspection,
+    evidenceSource: stats.evidenceSource,
+    frames: stats.frames,
+    usage: ['ok','non_stream_passthrough'].includes(stats.outcome) ? stats.usage : undefined,
     policyRule: stats.policyRule,
     policyCode: stats.policyCode,
     blockedBy: stats.blockedBy,
@@ -2407,6 +2568,25 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     const hasOwn = (key) => Object.prototype.hasOwnProperty.call(parsed, key);
+    if (hasOwn('resumeProvider')) {
+      const mode = getMode(parsed.resumeProvider);
+      const route = mode && routeId(mode);
+      const hold = holds.get(route);
+      if (!hold || hold.id !== parsed.incident || Object.keys(parsed).length !== 2) {
+        sendJson(res, 409, {ok:false,error:'Incident changed. Refresh and review the current hold.'});
+        return;
+      }
+      holds.delete(route);
+      if (!saveHolds()) {
+        holds.set(route,hold);
+        sendJson(res, 500, {ok:false,error:'Cannot persist the change. Provider remains quarantined.'});
+        return;
+      }
+      holdsSaved = true;
+      logEvent({event:'provider_resumed',mode:mode.name,id:hold.id});
+      sendJson(res,200,{ok:true});
+      return;
+    }
     // Dashboard controls can tighten the policy only. Relax it explicitly
     // in the local configuration after reviewing the trust implications.
     if (hasOwn('directOpenAIOnly')) {
@@ -2718,7 +2898,13 @@ const server = http.createServer(async (req, res) => {
     req.url = routeUrl;
   }
 
-  // Only relay operations whose model evidence we know how to inspect.
+  // Health and management endpoints remain available while the updater drains work.
+  const drain = fs.statSync(path.join(__dirname, '.update-drain'), {throwIfNoEntry:false});
+  if (drain && Date.now() - drain.mtimeMs < 120_000) {
+    res.setHeader('Retry-After', '5');
+    sendJson(res, 503, { error: { code: 'updating', message: 'Abdo Proxy is restarting for an update. Please retry shortly.' } });
+    return;
+  }
   // Model discovery is read-only and does not generate a response.
   if (cfg.blockModelFallback || cfg.directOpenAIOnly) {
     const route = routeUrl.split('?')[0];
@@ -2775,8 +2961,20 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    const { isStreaming, model, isJson, fallback } = parseStreamFlag(req.method, routeUrl, bodyBuf);
+    let decodedRequest = { body: bodyBuf, decompressed: false };
+    try {
+      decodedRequest = await decodeRequestBody(bodyBuf, req.headers['content-encoding'], cfg.maxBodyBytes);
+      bodyBuf = decodedRequest.body;
+    } catch (e) {
+      const status = e.code === 'BODY_TOO_LARGE' ? 413 : e.code === 'UNSUPPORTED_CONTENT_ENCODING' ? 415 : 400;
+      sendJson(res, status, { error: { message: e.message, type: 'invalid_request_error', code: e.code || 'invalid_body' } });
+      stats.outcome = 'bad_request';
+      return;
+    }
+
+    const { isStreaming, model, isJson, fallback, historyItems } = parseStreamFlag(req.method, routeUrl, bodyBuf);
     stats.stream = isStreaming;
+    stats.historyItems = historyItems;
     stats.model = model;
     stats.mode = requestMode.name;
     stats.upstream = requestMode.name;
@@ -2785,13 +2983,14 @@ const server = http.createServer(async (req, res) => {
     // override or alias rewrite). Build the rewritten body first so policy
     // checks exactly what a real upstream request would contain.
     const hasPostBody = req.method === 'POST' && bodyBuf.length > 0;
-    const isCompressed = hasPostBody && !!req.headers['content-encoding'] && String(req.headers['content-encoding']).toLowerCase() !== 'identity';
-    const effectiveInputModel = isCompressed ? '' : model;
+    stats.requestEncoding = decodedRequest.decompressed ? req.headers['content-encoding'].trim().toLowerCase() : 'identity';
+    stats.requestBytes = bodyBuf.length;
+    const effectiveInputModel = model;
     const aliasTarget = resolveAlias(requestMode.modelAliases, effectiveInputModel);
     const targetModel = requestMode.model || aliasTarget || '';
     let outBody = bodyBuf;
     let upstreamModel = effectiveInputModel;
-    if (targetModel && bodyBuf.length && !isCompressed) {
+    if (targetModel && bodyBuf.length) {
       const rewritten = rewriteBodyModel(bodyBuf, targetModel);
       if (rewritten) {
         outBody = rewritten.buf;
@@ -2804,14 +3003,14 @@ const server = http.createServer(async (req, res) => {
     // Rejections discard the rewritten body and send nothing upstream.
     const suspectRoute = (key, value) => {
       const field = normalizedField(key.replace(/^(?:x-)?(?:openai-|litellm-|llm-|gateway-|openrouter-)?/i, ''));
-      return (field.includes('fallback') && !noFallback(value)) || field === 'models' ||
+      return (routingSignal(field) && !noFallback(value)) || field === 'models' ||
         (MODEL_KEYS.has(field) && value !== upstreamModel);
     };
     const routeConflict = hasPostBody && (Object.entries({...req.headers, ...requestMode.headers}).some(([k,v]) => suspectRoute(k,v)) ||
       [...new URLSearchParams(routeUrl.split('?')[1] || '')].some(([k,v]) => suspectRoute(k,v)));
     const decision = cfg.blockModelFallback && (fallback || routeConflict) ? rejectPolicy('fallback_request') : policyForModel(requestMode, effectiveInputModel, upstreamModel, {
       hasBody: req.method === 'POST',
-      hasJsonBody: isJson && !isCompressed,
+      hasJsonBody: isJson,
     });
     if (!decision.allowed) {
       stats.outcome = decision.outcome;
@@ -2819,7 +3018,7 @@ const server = http.createServer(async (req, res) => {
       stats.policyRule = decision.rule;
       stats.policyCode = decision.code;
       stats.blockedBy = decision.matched || undefined;
-      stats.statuses.push('400');
+      recordStatus(stats, '400');
       const message = modelBlockedMessage(requestMode, model, upstreamModel, decision);
       stats.blockReason = message;
       logEvent({
@@ -2851,9 +3050,9 @@ const server = http.createServer(async (req, res) => {
       (isStreaming && !cfg.inspectFullStream ? 'live' : 'full');
 
     if (isStreaming) {
-      await relayStreaming({ stats, clientAbort, mode: requestMode }, req, res, outBody);
+      await relayStreaming({ stats, clientAbort, mode: requestMode, decompressed: decodedRequest.decompressed }, req, res, outBody);
     } else {
-      await relayBuffered({ stats, clientAbort, mode: requestMode }, req, res, outBody);
+      await relayBuffered({ stats, clientAbort, mode: requestMode, decompressed: decodedRequest.decompressed }, req, res, outBody);
     }
   } catch (e) {
     stats.outcome = 'unhandled_error';
@@ -2887,7 +3086,29 @@ server.on('error', (e) => {
   process.exit(1);
 });
 
-if (process.argv.includes('--sync-codex-only')) {
+if (process.argv.includes('--status')) {
+  const endpoint = 'http://127.0.0.1:' + cfg.port;
+  try {
+    const response = await fetch(endpoint + '/__chatflowai/health', {signal:AbortSignal.timeout(2500),redirect:'error'});
+    const info = await response.json();
+    if (!response.ok || !info.integrity || !info.modes) throw Error();
+    const policy = info.integrity;
+    const strict = !!(policy.enabled && policy.requireModel && policy.fullStream && !policy.rewrites);
+    const report = {online:true, version:info.version, endpoint, strict, directOnly:policy.directOnly,
+      route:policy.direct ? 'direct' : 'gateway', providers:info.modes.length,
+      quarantined:info.modes.filter(m=>m.hold).length, inFlight:info.inFlight,
+      requests:info.counters.requests};
+    if (process.argv.includes('--json')) console.log(JSON.stringify(report));
+    else {
+      console.log('\n  Abdo Proxy  ' + report.version + '   /   ' + endpoint + '\n');
+      for (const [key,value] of Object.entries(report).slice(3)) console.log('  ' + key.padEnd(16) + value);
+      console.log('');
+    }
+  } catch {
+    console.log(process.argv.includes('--json') ? '{"online":false}' : '  Proxy unavailable at ' + endpoint);
+    process.exitCode = 1;
+  }
+} else if (process.argv.includes('--sync-codex-only')) {
   const sync = syncCodexConfig('setup');
   if (!sync.ok) {
     console.error('Codex configuration could not be synchronized. Check the file permissions and local configuration.');
@@ -2896,7 +3117,7 @@ if (process.argv.includes('--sync-codex-only')) {
 } else server.listen(cfg.port, cfg.host, () => {
   const info = publicModeInfo();
   const codexSync = syncCodexConfig('startup');
-  const msg = 'Abdo Proxy v2.1.1  |  http://' + cfg.host + ':' + cfg.port + '  |  ' + info.modes.length + ' local provider(s)';
+  const msg = 'Abdo Proxy v3.2.0  |  http://' + cfg.host + ':' + cfg.port + '  |  ' + info.modes.length + ' local provider(s)';
   console.log(msg);
   logEvent({ event: 'start', msg, pid: process.pid, port: cfg.port, configSource: cfg.configSource || null, mode: info.mode, upstream: info.upstream, model: info.model, modes: info.modes, codexSync });
 });

@@ -9,6 +9,8 @@
 ## Features
 
 - **6 built-in providers + unlimited Custom Providers:** 12ZX, Xingchi, OmniAI, ChatFlowsAI, TurboRouter, **Keyruo** (`https://api.keyruo.com/v1`), plus as many custom providers as you need. Clicking the **Custom Provider** card opens a data-entry form (name, Base URL, API key, model); saving adds a **new provider card** while the **add card stays at the bottom** so you can add more. Click a saved custom card to switch, or use its key button to edit/delete it.
+- **Unified new UI:** a brand-new Atelier / Paper & Ink design shared with the personal edition, with English LTR in the community build.
+- **Updated engines:** Abdo Proxy **3.2.0** (bundled) and Exo Switch **2.0.4** (downloaded automatically with SHA-256 verification).
 - **Two proxy engines:** Abdo Proxy (Node.js) and Exo Switch (Rust). **Only one proxy runs at a time** — switching stops the other completely.
 - **No failover:** the tool enforces `auto_failover=false`, `failover_queue=[]`, and empty `fallback_model` on every Exo Switch provider, and verifies these settings on every switch.
 - **Image Guard (built-in local API gateway):** runs on `127.0.0.1:8790` and automatically compresses inline images larger than the upstream limit (1 MB) before they reach Abdo Proxy or Exo Switch, so "model rejects images larger than 1048576 bytes" errors do not break your session. Both proxies are protected through the guard.
@@ -28,7 +30,7 @@
 - **Node.js LTS** (optional — required only for the **Abdo Proxy** engine; **Exo Switch** does not need Node.js) — [Download Node.js](https://nodejs.org/)
 - Internet access to download Exo Switch the first time (if not installed) and to reach your providers
 
-> **Exo Switch** (v2.0.0) is downloaded automatically from its official GitHub release with SHA-256 verification and installed to `%LOCALAPPDATA%\ExoSwitch`.
+> **Exo Switch** (v2.0.4) is downloaded automatically from its official GitHub release with SHA-256 verification and installed to `%LOCALAPPDATA%\ExoSwitch`.
 
 ## Quick Start
 
@@ -89,14 +91,14 @@ The **Wire Codex** button:
 
 - **"Python 3.11+ was not found":** install Python from python.org, make sure `pythonw.exe` exists, then run `Install.bat` again.
 - **Abdo Proxy does not start:** install Node.js LTS or use Exo Switch.
-- **Exo Switch does not download:** manually download `exo-switch-v2.0.0-windows-x64.zip` from [Exortal/exo-switch releases](https://github.com/Exortal/exo-switch/releases) and extract it to `%LOCALAPPDATA%\ExoSwitch`.
+- **Exo Switch does not download:** manually download `exo-switch-v2.0.4-windows-x64.zip` from [Exortal/exo-switch releases](https://github.com/Exortal/exo-switch/releases) and extract it to `%LOCALAPPDATA%\ExoSwitch`.
 - **Codex not found:** install Codex Desktop or Codex CLI first, then click Wire Codex.
 - **Port conflict:** close any old Abdo Proxy or Exo Switch instance and try again.
 
 ## Credits
 
 - **Exo Switch** — open-source (MIT) project by [Exortal/exo-switch](https://github.com/Exortal/exo-switch). This app downloads and runs the official release as an advanced proxy engine.
-- **Abdo Proxy v2.1.1** — bundled local proxy engine (MIT, credit: @abdelrhman0536).
+- **Abdo Proxy v3.2.0** — bundled local proxy engine (MIT, credit: @abdelrhman0536).
 - **Cairo Font** — open-source font (SIL Open Font License).
 
 ## License

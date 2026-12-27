@@ -10,7 +10,7 @@ The application downloads the official release archive and verifies its SHA-256 
 
 ## Abdo Proxy
 
-The bundled local proxy engine under `engine/abdo/` is **Abdo Proxy v2.1.1** (MIT License, author: Abdelrhman — @abdelrhman0536).
+The bundled local proxy engine under `engine/abdo/` is **Abdo Proxy v3.2.0** (MIT License, author: Abdelrhman - @abdelrhman0536).
 It runs locally on `127.0.0.1` and uses a locally generated configuration containing only the API keys
 that the user enters in this application.
 

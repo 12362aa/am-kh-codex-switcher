@@ -768,6 +768,13 @@
   .local-info code{font:11px var(--mono);overflow-wrap:anywhere;color:#e2e2e2}
   .local-info .btn{border:1px solid #3d3d3d;justify-content:center;border-radius:7px}
   .local-info small{margin-top:12px;font-size:11px}
+  .site-link{color:inherit;text-underline-offset:3px}
+  .site-link:focus-visible{outline:2px solid currentColor;outline-offset:4px}
+  .release-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px}
+  .settings-card .release-main{flex:1}
+  .release-auto{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:14px;padding-top:12px;border-top:1px solid var(--lg-line)}
+  .release-auto .switch{align-self:center}
+  #releaseStatus{overflow-wrap:anywhere}
   .topbar,.topbar.scrolled{background:#131313;position:static;display:flex;justify-content:space-between;padding:27px 0;margin:0;border:none;gap:12px;align-items:center}
   #pageName{font:600 26px var(--font-display);letter-spacing:-.9px;margin:0}
   .top-right{gap:9px}
@@ -1023,6 +1030,48 @@
     .panel,.route,.kpis,.feature,.activity,.providers-mini,.audit,.modal,.drawer,.workspace-nav { background:#141414; backdrop-filter:none; -webkit-backdrop-filter:none }
     .refraction { display:none }
   }
+  .guard-page,.usage-ledger{display:none}
+  .shell[data-page=integrity]>.guard-page,.shell[data-page=usage]>.usage-ledger{display:grid;gap:20px;min-width:0}
+  .guard-page h2,.guard-page h3,.usage-ledger h3{margin:0;font-family:var(--font-display);font-weight:600;letter-spacing:-.035em}
+  .guard-page h2{font-size:clamp(26px,3vw,44px);line-height:1.18}
+  .guard-page h3,.usage-ledger h3{font-size:18px}
+  .guard-page p,.usage-ledger p{color:#c2c2c2;font-size:13px;line-height:1.55;max-width:74ch;margin:8px 0}
+  .guard-page .guard-history{background:radial-gradient(ellipse at 90% -40%,#ffffff24,transparent 63%),linear-gradient(125deg,#222,#101010 74%);padding:clamp(17px,2.6vw,36px);border-radius:24px;box-shadow:inset 0 1px #ffffff38,inset 0 0 0 1px #ffffff14}
+  #guardStrip{display:flex;align-items:center;gap:3px;height:80px;margin:14px 0 4px}
+  #guardStrip button,#guardStrip i{height:100%;flex:1;min-width:0;border:0;padding:0;background:none;display:grid;align-items:center}
+  #guardStrip button{cursor:pointer}
+  #guardStrip button:before,#guardStrip i:before{content:"";height:32px;border-radius:3px;background:linear-gradient(#fff,#aaa);box-shadow:0 0 10px #ffffff0a}
+  #guardStrip .blocked:before{height:72px;background:repeating-linear-gradient(-45deg,#fff 0 3px,#444 3px 6px);border:1px solid #eee}
+  #guardStrip .other:before{height:17px;background:#777}
+  #guardStrip i:before{height:4px;background:#ffffff29}
+  #guardStrip button:hover:before,#guardStrip button:focus-visible:before{box-shadow:0 0 12px #ffffff90}
+  .guard-legend,.guard-actions,.guard-row,.usage-row{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+  .guard-legend{font-size:12px;color:#c8c8c8}
+  .guard-legend span:last-child{margin-left:auto}
+  .guard-split{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:18px}
+  .guard-row,.usage-row{border-top:1px solid #ffffff19;padding:15px 0;justify-content:space-between;font-size:13px;overflow-wrap:anywhere}
+  .guard-row:first-child,.usage-row:first-child{margin-top:14px}
+  .guard-row:last-child,.usage-row:last-child{padding-bottom:2px}
+  .guard-row small,.usage-row small{display:block;color:#bfbfbf;font-size:12px;margin-top:5px;line-height:1.5}
+  .guard-row strong,.usage-row strong{font-weight:600;font-size:15px}
+  .guard-row .btn,.guard-history .btn{white-space:nowrap}
+  .guard-row b,.usage-row b{font-variant-numeric:tabular-nums;font-weight:550}
+  .usage-ledger{margin:0 0 18px}
+  .usage-row{display:grid;grid-template-columns:minmax(120px,1.6fr) repeat(4,minmax(65px,1fr));font-size:16px}
+  .usage-row>span:not(:first-child){text-align:right}
+  .guard-page .audit,.usage-ledger .audit{margin:0}
+  #guardLink{margin-left:10px}
+  #guardLink[hidden]{display:none}
+  @media(max-width:810px){.guard-split{grid-template-columns:minmax(0,1fr)}.guard-page .section-line{align-items:flex-start;flex-wrap:wrap;gap:13px}}
+  @media(max-width:600px){
+    .workspace-nav nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px}
+    .workspace-nav nav button,.workspace-nav nav button:last-child{justify-content:center;font-size:12px;padding:7px 3px}
+    .usage-row{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+    .usage-row>span:first-child{grid-column:1/-1}
+    .usage-row>span:not(:first-child){text-align:left}
+    #guardStrip{gap:2px}.guard-legend{gap:9px}.guard-legend span:last-child{margin:0}
+    .guard-page,.shell[data-page=integrity]>.guard-page,.guard-split{gap:13px}
+  }
 </style>
 </head>
 <body>
@@ -1056,10 +1105,11 @@
         <button data-view="overview"><svg viewBox="0 0 24 24"><path d="M3 4h7v7H3zM14 4h7v4h-7zM3 15h7v5H3zM14 12h7v8h-7z"/></svg>Overview</button>
         <button data-view="providers"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6h2M7 17h2"/></svg>Providers <span id="navCount"></span></button>
         <button data-view="requests"><svg viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>Requests</button>
+        <button data-view="integrity"><svg viewBox="0 0 24 24"><path d="M12 2 3 6v5c0 6 6 10 9 11 3-1 9-5 9-11V6Z"/><path d="m8 12 3 3 5-6"/></svg>Integrity</button>
         <button data-view="usage"><svg viewBox="0 0 24 24"><path d="M4 20V9m5 11V4m6 16v-7m5 7V7"/></svg>Analytics</button>
         <button data-view="classic"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M10 10v10"/></svg>Classic</button>
       </nav>
-      <div class="local-info"><span>Local endpoint</span><code id="navBase">Connecting</code><button class="btn" id="navCopy">Copy base URL</button><small>Abdo Proxy · v2.1.1</small></div>
+      <div class="local-info"><span>Local endpoint</span><code id="navBase">Connecting</code><button class="btn" id="navCopy">Copy base URL</button><small>Abdo Proxy · v3.2.0</small><a class="site-link" href="https://abdo-proxy.vercel.app/" target="_blank" rel="noopener noreferrer">Official website <span aria-hidden="true">↗</span></a></div>
     </aside>
     <section class="workspace" aria-label="Overview">
       <div class="feature">
@@ -1069,6 +1119,7 @@
           <div id="policyTags"></div>
           <p id="shortTrust"></p>
           <button id="manageRoute" class="soft">Manage route <span aria-hidden="true">↗</span></button>
+          <button id="guardLink" class="soft" hidden>Review hold ↗</button>
         </div>
         <svg class="refraction" viewBox="0 0 1100 270" preserveAspectRatio="none" aria-hidden="true">
           <defs>
@@ -1110,6 +1161,25 @@
       </section>
     </section>
 
+  <section class="guard-page" aria-label="Model integrity">
+    <section class="guard-history">
+      <div class="section-line"><h2 id="guardTitle">Waiting for proxy</h2><button id="guardSettings" class="btn">Route settings</button></div>
+      <p id="guardDetail"></p>
+      <div id="guardStrip" role="group" aria-label="Recent generations, oldest to newest"></div>
+      <div class="guard-legend"><span id="guardPassed"></span><span id="guardBlocked"></span><span id="guardOther"></span><span>Last 36 calls · select a bar for its trace</span></div>
+    </section>
+    <div class="guard-split">
+      <section class="audit"><h3>Provider quarantine</h3><p id="holdPolicy"></p><div id="heldList"></div></section>
+      <section class="audit"><div class="section-line"><h3>Rejections</h3><button class="soft" id="guardBlocks">View blocks ↗</button></div><p id="ruleWindow"></p><div id="guardRules"></div></section>
+    </div>
+    <section class="audit"><h3>Active safeguards</h3><div id="guardSettingsList"></div></section>
+  </section>
+  <section class="usage-ledger" aria-label="Token usage">
+    <section class="audit"><div class="section-line"><h3>Token usage</h3><button class="soft" id="exportUsage">Export JSON ↓</button></div>
+      <p id="tokenTotals"></p><div id="usageRows"></div>
+      <p>Cached tokens are included in input. Estimated USD uses your local pricing per million tokens. Unpriced calls are excluded from cost.</p>
+    </section>
+  </section>
   <section class="route" aria-label="Active route">
     <div class="route-line">
       <div><small>Active provider</small><strong id="routeName">Connecting…</strong></div>
@@ -1378,8 +1448,7 @@
 <section class="modal settings-modal" id="settingsModal" hidden role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
   <header class="modal-head">
     <div>
-      <div class="eyebrow">dashboard settings</div>
-      <h3 id="settingsModalTitle">Connection and model protection</h3>
+      <h3 id="settingsModalTitle">Settings</h3>
     </div>
     <button class="icon-btn" id="settingsModalClose" type="button" aria-label="Close settings">×</button>
   </header>
@@ -1399,6 +1468,24 @@
         <div class="settings-status" id="directStatus" aria-live="polite"></div>
       </div>
       <button class="mini-btn use" id="lockDirect" type="button" disabled>Enable lock</button>
+    </section>
+    <section class="settings-card">
+      <div class="settings-card-main release-main">
+        <div class="settings-card-title">Software updates</div>
+        <div class="settings-card-desc">This dashboard checks the <a class="site-link" href="https://abdo-proxy.vercel.app/" target="_blank" rel="noopener noreferrer">official website ↗</a> for signed releases. Updates restart both local services.</div>
+        <div class="settings-status" id="releaseStatus" role="status">Waiting to check…</div>
+        <div class="release-actions">
+          <button class="mini-btn" id="checkRelease" type="button">Check for updates</button>
+          <button class="mini-btn use" id="installRelease" type="button" hidden>Install update</button>
+        </div>
+        <div class="release-auto" id="autoReleaseRow" hidden>
+          <div>
+            <label for="autoRelease" class="settings-card-title">Install when idle</label>
+            <div class="settings-card-desc">After five minutes without requests, Windows can back up and update the proxy automatically, even with this tab closed.</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="autoRelease" role="switch" aria-label="Install when idle"><span class="switch-track"><span class="switch-thumb"></span></span></label>
+        </div>
+      </div>
     </section>
     <div class="form-note" id="settingsUnsupported" hidden>Automatic startup and shortcut controls are available on Windows only.</div>
     <section class="settings-card" id="settingsStartupCard">
@@ -1633,6 +1720,117 @@
   try {savedPage = localStorage.getItem('abdo.workspace');} catch {}
   showPage(savedPage);
   $('manageRoute').onclick = () => showPage('providers');
+  $('guardLink').onclick = () => showPage('integrity');
+  $('guardSettings').onclick = () => openSettingsModal();
+  $('guardBlocks').onclick = () => $('viewBlocks').click();
+  $('exportUsage').onclick = () => {
+    const rows = state.data?.summary?.usageByRoute || [];
+    if (!rows.length) return;
+    const file = new Blob([JSON.stringify({asOf:new Date(state.data.now),usage:rows},null,2)],{type:'application/json'});
+    const a = el('a');
+    a.href = URL.createObjectURL(file);
+    a.download = 'abdo-usage.json';
+    a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+  };
+  const numberText = n => n.toLocaleString('en-US');
+  const usdText = n => n.toLocaleString('en-US',{style:'currency',currency:'USD',maximumFractionDigits:6});
+  function renderLedger(d) {
+    const rows = d.summary.usageByRoute || [];
+    $('exportUsage').disabled = !rows.length;
+    const total = rows.reduce((sum,r)=>sum+r.input+r.output,0);
+    const measured = rows.reduce((sum,r)=>sum+r.count,0);
+    $('tokenTotals').textContent = rows.length
+      ? numberText(total)+' tokens across '+numberText(measured)+' successful calls with usage in the current log window.'
+      : 'Waiting for a successful reply with token counts. For Chat Completions streams, request usage from your provider.';
+    $('usageRows').replaceChildren();
+    for (const r of rows.sort((a,b)=>(b.input+b.output)-(a.input+a.output))) {
+      const row = el('div','usage-row');
+      const values = [[r.model,r.provider+' · '+r.count+' calls'],[numberText(r.input),'Input'],[numberText(r.cached),'Cached'],[numberText(r.output),'Output'],
+        [r.priced ? usdText(r.usd) : '—',r.priced ? 'Est. USD · '+r.priced+' priced' : 'No rate set']];
+      for (const [value,label] of values) {
+        const cell = el('span');
+        cell.append(el('b','',value),el('small','',label));
+        row.append(cell);
+      }
+      $('usageRows').append(row);
+    }
+  }
+  let guardKey;
+  function renderGuard(d,policy,strict) {
+    const held = (d.proxy.modes||[]).filter(m=>m.hold);
+    $('guardLink').hidden = !held.length;
+    const activeHold = held.some(m=>m.active);
+    if (activeHold) {
+      $('inspectLabel').textContent = 'Quarantined';
+      $('trustNote').textContent = 'New calls to this endpoint are blocked. Review its incident in Integrity.';
+    }
+    if (shell.dataset.page !== 'integrity') return;
+    const calls = d.requests.filter(r=>r.method==='POST').slice(0,36).reverse();
+    const key = JSON.stringify([policy,held,calls.map(r=>r.id),d.summary.total,d.summary.rejectionCounts]);
+    if (guardKey===key) return;
+    guardKey = key;
+    $('guardTitle').textContent = !policy ? 'Proxy offline' : activeHold ? 'Active route quarantined' :
+      policy.directOnly && !policy.direct ? 'Gateway blocked' : strict ? 'Full inspection on' : 'Review model checks';
+    $('guardDetail').textContent = activeHold ? 'New calls are blocked. Review the trace below before resuming this endpoint.' : $('trustNote').textContent;
+    $('guardStrip').replaceChildren();
+    for(let i=calls.length;i<36;i++) $('guardStrip').append(el('i'));
+    let passed=0, blocked=0;
+    for(const r of calls) {
+      const kind = r.cls==='blocked' ? 'blocked' : r.cls==='ok' ? 'ok' : 'other';
+      if(kind==='ok') passed++;
+      if(kind==='blocked') blocked++;
+      const bar=el('button',kind);
+      bar.title=[fmtTime(r.ts),r.mode,r.model,r.policyRule||r.outcome].join(' · ');
+      bar.setAttribute('aria-label',bar.title);
+      bar.onclick=()=>openDrawer(r.id);
+      $('guardStrip').append(bar);
+    }
+    $('guardPassed').textContent=passed+' successful';
+    $('guardBlocked').textContent=blocked+' blocked';
+    $('guardOther').textContent=(calls.length-passed-blocked)+' other';
+    $('holdPolicy').textContent=!policy ? 'Reconnect to see active holds.' : !policy.holdsSaved ? 'Could not save holds. Check local file permissions before restarting.' :
+      policy.quarantine && policy.enabled ? 'A conflicting ID or explicit fallback pauses new calls to the same endpoint, including its aliases.' : 'Automatic quarantine is inactive.';
+    $('heldList').replaceChildren();
+    if(policy && !held.length) $('heldList').append(el('div','guard-row','No providers on hold'));
+    for(const m of held) {
+      const row=el('div','guard-row'), label=el('div'), actions=el('div','guard-actions');
+      const incident=d.requests.find(r=>r.id===m.hold.id);
+      label.append(el('strong','',m.name),el('small','',new Date(m.hold.at).toLocaleString()+' · '+m.hold.id));
+      if(incident) {
+        label.append(el('small','',incident.blockReason||incident.policyRule));
+        const trace=el('button','soft','Trace ↗');
+        trace.onclick=()=>openDrawer(m.hold.id);
+        actions.append(trace);
+      }
+      const resume=el('button','btn','Resume');
+      resume.onclick=async()=>{
+        if (!confirm('Resume '+m.name+' and all aliases for this endpoint? Only continue after reviewing incident '+m.hold.id+'.')) return;
+        resume.disabled=true;
+        try {
+          await apiJson('/api/settings','POST',{resumeProvider:m.name,incident:m.hold.id});
+          await refreshNow();
+          showToast('Endpoint resumed');
+        } catch(e) { showToast(e.message); resume.disabled=false; }
+      };
+      actions.append(resume);
+      row.append(label,actions);
+      $('heldList').append(row);
+    }
+    const list=(id,entries)=>{
+      $(id).replaceChildren();
+      for(const [name,value] of entries) {
+        const row=el('div','guard-row');
+        row.append(el('span','',name),el('b','',value));
+        $(id).append(row);
+      }
+    };
+    const names={provider_held:'Endpoint on hold',model_fallback:'Conflicting ID or fallback',model_unverified:'Incomplete evidence',fallback_request:'Routing override',blocked:'Denied model',not_whitelisted:'Outside allowlist',direct_only:'Gateway denied',rewrite_disabled:'Model rewrite',missing_model:'Missing model'};
+    const rules=Object.entries(d.summary.rejectionCounts||{}).sort((a,b)=>b[1]-a[1]);
+    $('ruleWindow').textContent=numberText(d.summary.total)+' requests in the current log window';
+    list('guardRules',rules.length ? rules.map(([k,v])=>[names[k]||k.replaceAll('_',' '),numberText(v)]) : [['No rejections recorded','0']]);
+    list('guardSettingsList',policy ? [['Reported model ID',policy.enabled && policy.requireModel?'Required':'Optional'],['Stream inspection',!policy.enabled?'Off':policy.fullStream?'Before release':'Live'],['Model rewrites',policy.rewrites?'Allowed':'Blocked'],['Stream event limit',policy.enabled && policy.maxStreamEvents?numberText(policy.maxStreamEvents):'—']] : [['Live settings','Unavailable']]);
+  }
   $('toCharts').onclick = () => showPage('usage');
   $('jumpBlocks').onclick = () => $('viewBlocks').click();
   $('addNew').onclick = () => openProviderModal(null);
@@ -1727,7 +1925,7 @@
     $('inspectLabel').textContent = !policy ? 'Unavailable' : !policy.enabled ? 'Off' :
       strict ? 'Exact ID · full stream' : !policy.requireModel ? 'ID optional' : policy.rewrites ? 'Rewrites allowed' : 'Live checks';
     $('inspectLabel').classList.toggle('warn', !strict);
-    $('trustNote').textContent = !policy ? 'Connect to a running v2.1 proxy to see its model policy.' :
+    $('trustNote').textContent = !policy ? 'Connect to a running proxy to see its model policy.' :
       policy.directOnly && !policy.direct ? 'Direct-only mode is blocking this gateway. Select the direct OpenAI endpoint.' :
       (policy.direct ? 'Direct OpenAI endpoint. ' : 'Third-party gateway. A matching ID cannot prove which model ran. ') +
       (strict ? 'Replies stay buffered until all checks pass.' : 'Review the model checks in config.json.');
@@ -1788,7 +1986,9 @@
     $('kpiTotalValue').textContent = fmtMs(s.medianTotalMs);
     $('kpiTotalSub').textContent = s.medianTotalMs != null ? 'p95 ' + fmtMs(s.p95TotalMs) + ' · max ' + fmtMs(s.maxTotalMs) : '—';
 
-    renderHome(d,policy,strict);
+    renderGuard(d,policy,strict);
+    if(shell.dataset.page==='usage') renderLedger(d);
+    renderHome(d,policy,strict && !d.proxy.modes?.some(m=>m.active && m.hold));
     renderModes(d);
     renderActive(d);
     renderRetries(d);
@@ -1942,6 +2142,11 @@
       });
       top.append(filterBtn);
       if (isDefault) top.append(el('span', 'mode-badge def', 'active'));
+      if (pm?.hold) {
+        const review=el('button','mode-badge hot','Quarantined');
+        review.onclick=()=>showPage('integrity');
+        top.append(review);
+      }
       if (m.active > 0) top.append(el('span', 'mode-badge hot', m.active + ' retrying'));
       card.append(top);
 
@@ -2275,8 +2480,16 @@
     kv('Model', r.model || '—');
     if (r.upstreamModel && r.upstreamModel !== r.model) kv('Upstream model', r.upstreamModel);
     if (r.reportedModel) kv('Reported model', r.reportedModel);
+    if (r.evidenceSource) kv('Evidence source',r.evidenceSource);
+    if (r.frames != null) kv('Stream events',numberText(r.frames));
+    if (r.usage) {
+      kv('Input / cached / output',[r.usage.input,r.usage.cached,r.usage.output].map(numberText).join(' / '));
+      if (r.usage.usd != null) kv('Estimated cost',usdText(r.usage.usd));
+    }
     if (r.inspection) kv('Response inspection', r.inspection);
     kv('Transport', r.stream ? 'SSE stream' : 'buffered');
+    if (r.requestBytes != null && r.requestBytes > 0) kv('Request size', fmtBytes(r.requestBytes) + (r.requestEncoding && r.requestEncoding !== 'identity' ? ' after ' + r.requestEncoding + ' decoding' : ''));
+    if (r.historyItems != null) kv('History items', numberText(r.historyItems));
     kv('Attempts', r.attempts + ' (' + r.retries + ' retr' + (r.retries === 1 ? 'y' : 'ies') + ')');
     kv('HTTP status to client', r.httpStatusToClient != null ? String(r.httpStatusToClient) : '—');
     kv('Client saw headers', fmtMs(r.clientHeadersMs));
@@ -2303,7 +2516,7 @@
       body.append(el('div', 'drawer-error mono', r.error));
     }
 
-    body.append(el('div', 'drawer-section-title', blockedOutcome && !r.attempts ? 'Policy rejection — local response, no upstream attempt' : 'Upstream attempts (' + (r.statuses.length || r.attempts) + ')'));
+    body.append(el('div', 'drawer-section-title', blockedOutcome && !r.attempts ? 'Policy rejection — local response, no upstream attempt' : 'Upstream attempts (' + r.attempts + ')' + (r.statuses.length && r.attempts > r.statuses.length ? ' · Latest ' + r.statuses.length + ' statuses' : '')));
     const trailBox = el('div', 'trail-full');
     trailBox.append(buildTrail(r.statuses, { collapse: false }));
     body.append(trailBox);
@@ -2343,9 +2556,9 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { t.hidden = true; }, isError ? 4800 : 3200);
   }
-  async function apiJson(url, method, body) {
+  async function apiJson(url, method, body, timeout = 12000) {
     const ac = new AbortController();
-    const to = setTimeout(() => ac.abort(), 12000);
+    const to = setTimeout(() => ac.abort(), timeout);
     try {
       const res = await fetch(url, {
         method,
@@ -2811,6 +3024,12 @@
     schedule(1000);
   }
   function renderConnectionProblem() {
+    guardKey=null;
+    $('guardTitle').textContent='Integrity status stale';
+    $('guardDetail').textContent='Reconnect to review current holds.';
+    $('heldList').replaceChildren();
+    $('guardSettingsList').replaceChildren();
+    $('holdPolicy').textContent='Live status unavailable.';
     const rail = $('statusRail');
     rail.dataset.state = 'offline';
     $('layers').style.opacity='.35';
@@ -2918,6 +3137,83 @@
     }
   });
   $('settingsCreateShortcuts').addEventListener('click', createShortcutsFromSettings);
+  const releaseStatus = $('releaseStatus');
+  const checkRelease = $('checkRelease');
+  const installRelease = $('installRelease');
+  let availableRelease;
+  let installingRelease = false;
+  const autoRelease = $('autoRelease');
+  function showReleasePreference(release) {
+    $('autoReleaseRow').hidden = !release.canInstall;
+    if (!autoRelease.disabled) autoRelease.checked = !!release.automatic;
+  }
+  autoRelease.addEventListener('change', async () => {
+    autoRelease.disabled = true;
+    try {
+      const saved = await apiJson('/api/updates', 'POST', { automatic: autoRelease.checked });
+      autoRelease.checked = saved.automatic;
+      showToast(saved.automatic ? 'Idle updates enabled.' : 'Updates will wait for your confirmation.');
+    } catch (e) {
+      autoRelease.checked = !autoRelease.checked;
+      releaseStatus.textContent = 'Could not save the update preference. Try again.';
+    } finally { autoRelease.disabled = false; }
+  });
+  async function refreshRelease(fresh = false) {
+    if (checkRelease.disabled || installingRelease) return;
+    checkRelease.disabled = true;
+    installRelease.hidden = true;
+    releaseStatus.textContent = 'Checking for updates…';
+    try {
+      showReleasePreference(await apiJson('/api/updates?local', 'GET'));
+      const release = await apiJson('/api/updates' + (fresh === true ? '?fresh' : ''), 'GET', undefined, 23000);
+      availableRelease = release.available && release.canInstall ? release.latest : undefined;
+      installRelease.hidden = !availableRelease;
+      $('settingsBtn').querySelector('span').textContent = release.available ? 'Settings · Update' : 'Settings';
+      releaseStatus.textContent = release.updateFailed ? 'The previous update failed. Check your installation or use the website.' : release.available
+        ? 'Version ' + release.latest + ' is available. ' + (release.canInstall ? 'You have ' + release.current + '.' : 'Download it from the website.')
+        : 'Version ' + release.current + ' is up to date.';
+      if (release.updatePending) {
+        installRelease.hidden = true;
+        releaseStatus.textContent = 'An update is in progress. The dashboard may briefly disconnect.';
+      }
+    } catch (e) {
+      releaseStatus.textContent = 'Could not check for updates. Try again or visit the website.';
+    } finally {
+      checkRelease.disabled = false;
+    }
+  }
+  checkRelease.addEventListener('click', () => refreshRelease(true));
+  $('settingsBtn').addEventListener('click', refreshRelease);
+  installRelease.addEventListener('click', async () => {
+    if (!availableRelease || installingRelease) return;
+    const version = availableRelease;
+    if (!window.confirm('Install Abdo Proxy ' + version + '? The proxy will restart and interrupt any active requests.')) return;
+    installingRelease = true;
+    installRelease.hidden = true;
+    checkRelease.disabled = true;
+    releaseStatus.textContent = 'Downloading and verifying version ' + version + '…';
+    try {
+      await apiJson('/api/updates', 'POST', { version }, 45000);
+      releaseStatus.textContent = 'Updater started. Waiting for the dashboard to restart…';
+      for (let attempt = 0; attempt < 45; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        try {
+          const result = await apiJson('/api/updates?local', 'GET', undefined, 2500);
+          if (result.current === version && !result.updatePending && !result.updateFailed) {
+            window.location.reload();
+            return;
+          }
+          if (result.updateFailed) break;
+        } catch {}
+      }
+      releaseStatus.textContent = 'Could not confirm the update. Check again or visit the website.';
+    } catch (e) {
+      releaseStatus.textContent = e.message || 'Could not start the update.';
+    } finally {
+      installingRelease = false;
+      checkRelease.disabled = false;
+    }
+  });
   $('addProviderBtn').addEventListener('click', () => openProviderModal(null));
   $('providerModalClose').addEventListener('click', closeProviderModal);
   $('providerModalBackdrop').addEventListener('click', closeProviderModal);
@@ -2950,6 +3246,8 @@
     syncScroll();
   }
   poll();
+  refreshRelease();
+  setInterval(() => { if (!document.hidden) refreshRelease(); }, 30 * 60_000);
 })();
 </script>
 </body>

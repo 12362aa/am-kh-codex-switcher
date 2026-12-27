@@ -2,7 +2,7 @@
 /**
  * Live dashboard and control companion for the Abdo Proxy retry proxy.
  *
- * Runs as its own process. It never restarts the proxy:
+ * Runs as its own process. Windows updates can restart both services.
  *  - polls the proxy's  GET /__chatflowai/health  endpoint
  *  - tails proxy.log (JSONL written by server.mjs) incrementally
  *  - forwards provider add/edit/delete and active-switch writes to the proxy
@@ -20,11 +20,26 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createReleaseUpdater, VERSION } from './updates.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const releaseUpdater = createReleaseUpdater({ installDir: __dirname });
 const PORT = Number(process.env.CHATFLOWAI_DASHBOARD_PORT || 8788);
 const HOST = process.env.CHATFLOWAI_DASHBOARD_HOST || '127.0.0.1';
 const PROXY_URL = (process.env.CHATFLOWAI_PROXY_URL || 'http://127.0.0.1:8787').replace(/\/+$/, '');
+async function idleForUpdate() {
+  if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(PROXY_URL)) return false;
+  const health = await fetch(PROXY_URL + '/__chatflowai/health', { signal: AbortSignal.timeout(3000), redirect: 'error' });
+  if (!health.ok) return false;
+  const info = await health.json();
+  return info.name === 'chatflowai-proxy' && info.inFlight === 0 && info.uptimeSec >= 300 &&
+    (!info.last || Date.now() - Date.parse(info.last.ts) >= 300_000);
+}
+setInterval(() => {
+  releaseUpdater.installWhenIdle(idleForUpdate).catch(() => {
+    console.warn('Automatic update deferred. Check Software updates in Settings.');
+  });
+}, 5 * 60_000).unref();
 const PROXY_LOG = process.env.CHATFLOWAI_PROXY_LOG || path.join(__dirname, 'proxy.log');
 const HTML_PATH = fs.existsSync(path.join(__dirname, 'dashboard.html')) ? path.join(__dirname, 'dashboard.html') : path.join(__dirname, '..', 'public', 'dashboard.html');
 
@@ -283,6 +298,21 @@ function buildPayload(health) {
     counts[cls] = (counts[cls] || 0) + 1;
     if (cls === 'ok') okReqs.push(r);
   }
+  const usageByRoute = new Map();
+  const rejectionCounts = new Map();
+  for (const r of all) {
+    if (classifyOutcome(r.outcome) === 'blocked') {
+      const rule = r.policyRule || 'other';
+      rejectionCounts.set(rule, (rejectionCounts.get(rule) || 0) + 1);
+    }
+    if (classifyOutcome(r.outcome) !== 'ok' || !r.usage) continue;
+    const key = JSON.stringify([r.mode,r.upstreamModel]);
+    const row = usageByRoute.get(key) || {provider:r.mode, model:r.upstreamModel, count:0, input:0, output:0, cached:0, priced:0, usd:0};
+    row.count++;
+    for (const k of ['input','output','cached']) row[k] += r.usage[k];
+    if (Number.isFinite(r.usage.usd)) { row.priced++; row.usd += r.usage.usd; }
+    usageByRoute.set(key,row);
+  }
   const total = all.length;
   const problems = counts.failed + counts.dropped + counts.blocked;
   const retriedRequests = all.filter((r) => (r.retries || 0) > 0).length;
@@ -384,6 +414,9 @@ function buildPayload(health) {
       model: r.model || '',
       upstreamModel: r.upstreamModel || '',
       stream: !!r.stream,
+      requestEncoding: r.requestEncoding || '',
+      requestBytes: r.requestBytes ?? null,
+      historyItems: r.historyItems ?? null,
       outcome: r.outcome || 'unknown',
       cls: classifyOutcome(r.outcome),
       attempts: Number(r.attempts) || 0,
@@ -400,6 +433,9 @@ function buildPayload(health) {
       terminal: r.terminal || '',
       reportedModel: r.reportedModel || '',
       inspection: r.inspection || '',
+      evidenceSource: r.evidenceSource || '',
+      frames: r.frames ?? null,
+      usage: r.usage ?? null,
       policyRule: r.policyRule || '',
       policyCode: r.policyCode || '',
       blockedBy: r.blockedBy || '',
@@ -511,6 +547,8 @@ function buildPayload(health) {
     state,
     summary: {
       minute, recentBlocked, recentFailed,
+      usageByRoute: [...usageByRoute.values()],
+      rejectionCounts: Object.fromEntries(rejectionCounts),
       total,
       ok: counts.ok,
       failed: counts.failed,
@@ -662,6 +700,44 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (urlPath === '/api/updates') {
+    const loopback = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+    if (!loopback || !isAllowedDashboardHost(req)) {
+      sendDashboardJson(res, 403, { ok: false, error: 'Open the dashboard on this computer to manage updates.' });
+      return;
+    }
+    try {
+      if (req.method === 'GET') {
+        const query = new URLSearchParams(req.url.split('?')[1]);
+        sendDashboardJson(res, 200, query.has('local') ? releaseUpdater.preferences() : await releaseUpdater.check(query.has('fresh')));
+      } else if (req.method === 'POST') {
+        const localHosts = ['127.0.0.1', 'localhost', '[::1]'].map(host => host + ':' + PORT);
+        if (!localHosts.includes(req.headers.host) || req.headers.origin !== 'http://' + req.headers.host) {
+          sendDashboardJson(res, 403, { ok: false, error: 'Updates must be started from the local dashboard.' });
+          return;
+        }
+        const body = await readJsonRequest(req, res);
+        if (!body) return;
+        let version, automatic;
+        try { ({ version, automatic } = JSON.parse(body)); } catch {}
+        if (typeof automatic === 'boolean' && version === undefined) {
+          sendDashboardJson(res, 200, releaseUpdater.setAutomatic(automatic));
+          return;
+        }
+        if (typeof version !== 'string' || version.length > 20) {
+          sendDashboardJson(res, 400, { ok: false, error: 'Choose an available release first.' });
+          return;
+        }
+        sendDashboardJson(res, 202, await releaseUpdater.apply(version));
+      } else {
+        sendDashboardJson(res, 405, { ok: false, error: 'Method not allowed.' }, { Allow: 'GET, POST' });
+      }
+    } catch (e) {
+      sendDashboardJson(res, 502, { ok: false, error: e.message });
+    }
+    return;
+  }
+
   // Same-origin Windows settings API: forwards startup toggle and shortcut
   // creation to the local proxy, which owns HKCU Run / Desktop / Start Menu.
   if (urlPath === '/api/settings') {
@@ -748,6 +824,8 @@ const server = http.createServer(async (req, res) => {
       JSON.stringify({
         ok: true,
         name: 'chatflowai-proxy-dashboard',
+        version: VERSION,
+        pid: process.pid,
         port: PORT,
         proxyUrl: PROXY_URL,
         proxyLog: PROXY_LOG,
