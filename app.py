@@ -1043,6 +1043,12 @@ def ensure_exo_installed():
             except Exception:
                 pass
         EXO_INSTALL.mkdir(parents=True, exist_ok=True)
+        # Stop an older running Exo before replacing locked executables.
+        try:
+            if exo_health(timeout=1.0) is not None or exo_processes():
+                stop_exo()
+        except Exception:
+            pass
         cache = DATA_DIR / "cache"
         cache.mkdir(parents=True, exist_ok=True)
         zip_path = cache / "exo-switch-v2.0.4.zip"
