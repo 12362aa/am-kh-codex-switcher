@@ -20,10 +20,10 @@ import zipfile
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import quote, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 APP_NAME = "Am-Kh Codex Switcher"
-APP_VERSION = "1.2.0"
+APP_VERSION = "2.0.0"
 BASE_DIR = Path(__file__).resolve().parent
 HOME = Path.home()
 DATA_DIR = Path(os.environ.get("AMKH_DATA_DIR") or (HOME / ".amkh-switcher"))
@@ -32,6 +32,11 @@ os.environ["CODEX_HOME"] = str(CODEX_HOME)
 CONFIG_TOML = CODEX_HOME / "config.toml"
 PROVIDERS_FILE = DATA_DIR / "providers.json"
 STATE_FILE = DATA_DIR / "state.json"
+MODELS_FILE = DATA_DIR / "model-settings.json"
+DEFAULT_MODEL = "gpt-6.3-astra"
+AGENTROUTER_PRESETS = ["deepseek-v4.1-flash", "gemini-4-carbon", "gemini-4-neon", "gpt-6.3-astra"]
+MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,99}$")
+AGENTROUTER_HEADERS = {"User-Agent": "codex_cli_rs/0.180.0", "originator": "codex_cli_rs"}
 STATE_DB = CODEX_HOME / "state_5.sqlite"
 UI_FILE = BASE_DIR / "ui.html"
 ICON_FILE = BASE_DIR / "app.ico"
@@ -95,19 +100,29 @@ PRESET_PROVIDERS = [
      "desc": "12ZX relay — gpt-6.3-astra", "custom": False},
     {"id": "xingchi", "label": "Xingchi", "badge": "X", "accent": "#a78bfa",
      "baseUrl": "https://xingchiapi.com/v1", "model": "gpt-6.3-astra",
-     "desc": "Xingchi API — gpt-6.3-astra", "custom": False},
+     "desc": "Xingchi API — gpt-6.3-astra", "custom": False,
+     "invite": "https://xingchiapi.com/register?aff=P564QEXGL6EH"},
     {"id": "omniai", "label": "OmniAI", "badge": "O", "accent": "#34d399",
      "baseUrl": "https://sub.omniai.cc/v1", "model": "gpt-6.3-astra",
-     "desc": "OmniAI Gateway — gpt-6.3-astra", "custom": False},
+     "desc": "OmniAI Gateway — gpt-6.3-astra", "custom": False,
+     "invite": "https://sub.omniai.cc/register?aff=929ed80a0327"},
     {"id": "chatflowsai", "label": "ChatFlowsAI", "badge": "CF", "accent": "#fbbf24",
      "baseUrl": "https://ai.chatflowsai.com/v1", "model": "gpt-6.3-astra",
-     "desc": "ChatFlowsAI — gpt-6.3-astra", "custom": False},
+     "desc": "ChatFlowsAI — gpt-6.3-astra", "custom": False,
+     "invite": "https://ai.chatflowsai.com/register?aff=FYC7Q37LD2ER"},
     {"id": "turborouter", "label": "TurboRouter", "badge": "TR", "accent": "#fb7185",
      "baseUrl": "https://turborouter.us.ci/v1", "model": "gpt-6.3-astra",
      "desc": "TurboRouter — gpt-6.3-astra", "custom": False},
     {"id": "keyruo", "label": "Keyruo", "badge": "KR", "accent": "#f97316",
      "baseUrl": "https://api.keyruo.com/v1", "model": "gpt-6.3-astra",
      "desc": "Keyruo API Gateway — gpt-6.3-astra", "custom": False},
+    {"id": "agentrouter", "label": "AgentRouter", "badge": "AR", "accent": "#f43f5e",
+     "baseUrl": "https://agentrouter.org/v1", "model": "gpt-6.3-astra",
+     "desc": "AgentRouter — multiple models (default gpt-6.3-astra)", "custom": False,
+     "modelPresets": AGENTROUTER_PRESETS},
+    {"id": "apikeycasa", "label": "APIKeyCasa", "badge": "AK", "accent": "#fb7185",
+     "baseUrl": "https://apikey.casa/v1", "model": "gpt-6.3-astra",
+     "desc": "APIKeyCasa — gpt-6.3-astra", "custom": False},
 ]
 
 JOB_LOCK = threading.Lock()
@@ -215,6 +230,118 @@ def host_of(url):
 
 
 # ---------------------------------------------------------------------------
+# per-provider model settings (model-settings.json, local per user)
+# ---------------------------------------------------------------------------
+def normalize_cmp_url(u):
+    return str(u or "").strip().rstrip("/").lower()
+
+
+def valid_model_id(model):
+    s = str(model or "").strip()
+    return s if s and MODEL_ID_RE.match(s) else ""
+
+
+def load_model_store():
+    providers = {}
+    if MODELS_FILE.exists():
+        try:
+            j = json.loads(MODELS_FILE.read_text(encoding="utf-8-sig"))
+            arr = j.get("providers") if isinstance(j, dict) else {}
+            if isinstance(arr, dict):
+                for pid, ent in arr.items():
+                    pid = str(pid or "").strip()
+                    if not pid or not isinstance(ent, dict):
+                        continue
+                    models = []
+                    for m in [ent.get("model")] + list(ent.get("models") or []):
+                        vm = valid_model_id(m)
+                        if vm and vm not in models:
+                            models.append(vm)
+                    model = valid_model_id(ent.get("model")) or (models[0] if models else "")
+                    if model and model not in models:
+                        models.insert(0, model)
+                    if model:
+                        providers[pid] = {"model": model, "models": models}
+        except Exception:
+            pass
+    return {"providers": providers}
+
+
+def save_model_store(store):
+    clean = {}
+    for pid, ent in (store.get("providers") or {}).items():
+        pid = str(pid or "").strip()
+        if not pid or not isinstance(ent, dict):
+            continue
+        models = []
+        for m in list(ent.get("models") or []) + [ent.get("model")]:
+            vm = valid_model_id(m)
+            if vm and vm not in models:
+                models.append(vm)
+        model = valid_model_id(ent.get("model")) or (models[0] if models else "")
+        if not model:
+            continue
+        if model not in models:
+            models.insert(0, model)
+        clean[pid] = {"model": model, "models": models}
+    data = {"providers": clean}
+    try:
+        atomic_write(MODELS_FILE, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    except Exception:
+        pass
+    return data
+
+
+def provider_model_choices(pid, store=None):
+    store = store if store is not None else load_model_store()
+    ent = (store.get("providers") or {}).get(pid) or {}
+    choices = []
+
+    def add(m):
+        vm = valid_model_id(m)
+        if vm and vm not in choices:
+            choices.append(vm)
+
+    add(ent.get("model"))
+    for m in ent.get("models") or []:
+        add(m)
+    if pid == "agentrouter":
+        for m in AGENTROUTER_PRESETS:
+            add(m)
+        add(DEFAULT_MODEL)
+    add(DEFAULT_MODEL)
+    return choices
+
+
+def effective_model(pid, fallback=None, store=None):
+    store = store if store is not None else load_model_store()
+    ent = (store.get("providers") or {}).get(pid) or {}
+    return valid_model_id(ent.get("model")) or valid_model_id(fallback) or DEFAULT_MODEL
+
+
+def remember_model(pid, model, extra_models=None, store=None):
+    store = store if store is not None else load_model_store()
+    model = valid_model_id(model)
+    if not model:
+        return store
+    ent = (store.get("providers") or {}).get(pid) or {}
+    models = []
+    for m in list(extra_models or []) + list(ent.get("models") or []) + [ent.get("model")] + [model]:
+        vm = valid_model_id(m)
+        if vm and vm not in models:
+            models.append(vm)
+    if model in models:
+        models.remove(model)
+    models.insert(0, model)
+    store.setdefault("providers", {})[pid] = {"model": model, "models": models}
+    return save_model_store(store)
+
+
+def provider_headers(pid):
+    return dict(AGENTROUTER_HEADERS) if pid == "agentrouter" else {}
+
+
+# ---------------------------------------------------------------------------
 # provider store (local per-user, no secrets in repo)
 # ---------------------------------------------------------------------------
 def default_providers():
@@ -302,6 +429,9 @@ def load_provider_store():
             ent["accent"] = CUSTOM_ACCENTS[(len(customs)) % len(CUSTOM_ACCENTS)]
         customs.append(ent)
     out.extend(customs)
+    mstore = load_model_store()
+    for item in out:
+        item["model"] = effective_model(item["id"], item.get("model"), mstore)
     if migrated or not exists:
         save_providers(out, next_id=next_id)
     return {"nextId": max(1, next_id), "providers": out}
@@ -357,13 +487,17 @@ def public_provider(p):
     if custom:
         desc = ("Custom provider — " + host_of(p.get("baseUrl"))) if configured else "Your own provider — click to add name, URL and API key"
     else:
-        desc = p.get("desc") or (p.get("label") + " — " + p.get("model", "gpt-6.3-astra"))
+        desc = p.get("desc") or (p.get("label") + " — " + p.get("model", DEFAULT_MODEL))
+    model = p.get("model") or DEFAULT_MODEL
     return {
         "id": p["id"], "mode": p["id"], "exoId": p["id"], "desktopKey": p["id"],
         "label": p.get("label") or p["id"], "badge": p.get("badge") or "?",
-        "accent": p.get("accent") or "#818cf8", "desc": desc,
+        "accent": p.get("accent") or "#ef4444", "desc": desc,
         "baseUrl": p.get("baseUrl") or "", "host": host_of(p.get("baseUrl") or "") if p.get("baseUrl") else "Add provider URL",
-        "model": p.get("model") or "gpt-6.3-astra",
+        "model": model, "defaultModel": DEFAULT_MODEL,
+        "models": provider_model_choices(p["id"]),
+        "presets": list(AGENTROUTER_PRESETS) if p["id"] == "agentrouter" else [],
+        "invite": p.get("invite") or "",
         "hasToken": bool(p.get("key")), "hasKey": bool(p.get("key")),
         "configured": configured, "custom": custom, "addCard": False,
         "abdoUrl": proxy_url_for("abdo", p["id"]), "exoUrl": proxy_url_for("exo", p["id"]),
@@ -376,6 +510,7 @@ def add_card_entry():
         "label": "Custom Provider", "badge": "+", "accent": "#f472b6",
         "desc": "Your own provider — click to add name, URL and API key",
         "baseUrl": "", "host": "Name + Base URL + API Key + model", "model": "—",
+        "defaultModel": DEFAULT_MODEL, "models": [], "presets": [], "invite": "",
         "hasToken": False, "hasKey": False, "configured": False, "custom": True, "addCard": True,
         "abdoUrl": "", "exoUrl": "",
         "activeAbdo": False, "activeExo": False, "activeDesktop": False,
@@ -524,7 +659,8 @@ def sync_custom_provider(data):
         key = existing.get("key") or ""
     if not key:
         raise RuntimeError("Enter an API key for the custom provider")
-    model = str(data.get("model") or "gpt-6.3-astra").strip() or "gpt-6.3-astra"
+    model = (valid_model_id(data.get("model")) or valid_model_id(existing.get("model") if existing else "")
+             or DEFAULT_MODEL)
     customs = [p for p in provs if p.get("custom")]
     if existing:
         pid = existing["id"]
@@ -545,6 +681,7 @@ def sync_custom_provider(data):
     else:
         provs = list(provs) + [item]
     saved = save_providers(provs, next_id=store.get("nextId"))
+    remember_model(pid, model)
     apply_provider_store_to_engines(saved, changed=item)
     saved_item = provider_by_id(saved, pid) or item
     return saved_item
@@ -561,6 +698,13 @@ def delete_custom_provider(pid):
         raise RuntimeError("This custom provider is currently active — switch to another provider before deleting it")
     provs = [p for p in provs if p.get("id") != pid]
     saved = save_providers(provs, next_id=store.get("nextId"))
+    try:
+        ms = load_model_store()
+        if pid in (ms.get("providers") or {}):
+            ms["providers"].pop(pid, None)
+            save_model_store(ms)
+    except Exception:
+        pass
     apply_provider_store_to_engines(saved, removed=pid)
     return {"deleted": pid, "providers": [custom_provider_public(p) for p in saved if p.get("custom")]}
 
@@ -826,12 +970,16 @@ def write_abdo_config(provs, mode):
     for p in provs:
         if not p.get("key"):
             continue
-        modes.append({
+        mode_entry = {
             "name": p["id"],
             "baseUrl": p["baseUrl"],
             "bearerToken": p["key"],
-            "model": p.get("model") or "gpt-6.3-astra",
-        })
+            "model": valid_model_id(p.get("model")) or DEFAULT_MODEL,
+        }
+        hdrs = provider_headers(p["id"])
+        if hdrs:
+            mode_entry["headers"] = hdrs
+        modes.append(mode_entry)
     if not modes:
         raise RuntimeError("Add an API key for at least one provider first")
     if not any(m["name"] == mode for m in modes):
@@ -963,7 +1111,8 @@ def abdo_upsert_provider(p):
         "name": p["id"],
         "baseUrl": p["baseUrl"],
         "bearerToken": p["key"],
-        "model": p.get("model") or "gpt-6.3-astra",
+        "model": valid_model_id(p.get("model")) or DEFAULT_MODEL,
+        "headers": provider_headers(p["id"]),
     }
     return http_post_json(ABDO_PROVIDERS_URL, payload, timeout=8)
 
@@ -1133,9 +1282,9 @@ def prepare_exo_config(provs, mode):
             "env_key": cur.get("env_key") or (re.sub(r"[^A-Za-z0-9]", "", pid).upper() + "_API_KEY"),
             "accent": p.get("accent") or "#E86A33",
             "keys": [p["key"]],
-            "default_model": p.get("model") or "gpt-6.3-astra",
+            "default_model": valid_model_id(p.get("model")) or DEFAULT_MODEL,
             "fallback_model": "",
-            "extra_headers": cur.get("extra_headers") or {},
+            "extra_headers": provider_headers(pid),
             "protocol": "responses",
             "mirror_urls": cur.get("mirror_urls") or [],
         })
@@ -1162,9 +1311,9 @@ def exo_provider_payload(p):
         "env_key": re.sub(r"[^A-Za-z0-9]", "", pid).upper() + "_API_KEY",
         "accent": p.get("accent") or "#E86A33",
         "keys": [p["key"]],
-        "default_model": p.get("model") or "gpt-6.3-astra",
+        "default_model": valid_model_id(p.get("model")) or DEFAULT_MODEL,
         "fallback_model": "",
-        "extra_headers": {},
+        "extra_headers": provider_headers(pid),
         "protocol": "responses",
         "mirror_urls": [],
     }
@@ -1806,9 +1955,176 @@ def infer_active_proxy():
     active = dcfg.get("model_provider")
     block = (dcfg.get("model_providers") or {}).get(active) or {}
     base = str(block.get("base_url") or "")
-    if base.startswith(EXO_BASE_HOST):
+    kind, _ = classify_proxy_base(base)
+    if kind == "exo":
         return "exo", active, base
-    return "abdo", active, base
+    if kind == "abdo":
+        return "abdo", active, base
+    return None, active, base
+
+
+def classify_proxy_base(base):
+    """Classify the Codex base URL: ('exo'|'abdo'|'local'|'direct'|'unknown', path_mode)."""
+    b = str(base or "").strip()
+    if not b:
+        return "unknown", None
+    try:
+        u = urlparse(b)
+        host = (u.hostname or "").lower()
+        port = u.port
+    except Exception:
+        return "unknown", None
+    if u.scheme not in ("http", "https") or not host:
+        return "unknown", None
+    if host in ("127.0.0.1", "localhost", "::1") or host.startswith("127."):
+        path = (u.path or "").rstrip("/")
+        m = re.search(r"/exo/p/([A-Za-z0-9_.-]+)", path)
+        if m:
+            return "exo", m.group(1)
+        if port == 8791 or path.startswith("/exo"):
+            return "exo", None
+        if port == 8787 or path.startswith("/abdo"):
+            return "abdo", None
+        return "local", None
+    return "direct", None
+
+
+def proxy_base_ok(proxy, mode, base):
+    b = normalize_cmp_url(base)
+    if not b:
+        return False
+    if b == normalize_cmp_url(proxy_url_for(proxy, mode)):
+        return True
+    if proxy == "abdo":
+        return b.startswith("http://127.0.0.1:8787/")
+    if proxy == "exo":
+        return b.startswith("http://127.0.0.1:8791/")
+    return False
+
+
+def apply_model_to_codex_if_active(pid, model):
+    res = {"updated": False, "chats": None}
+    if not CONFIG_TOML.exists():
+        return res
+    dcfg = load_desktop_config()
+    active = dcfg.get("model_provider")
+    if not active or active != pid:
+        return res
+    try:
+        content = CONFIG_TOML.read_text(encoding="utf-8-sig")
+        content = set_root_key(content, "model", f'"{model}"')
+        parsed = tomllib.loads(content)
+        if parsed.get("model") != model:
+            raise RuntimeError("model verification failed in config.toml")
+        atomic_write(CONFIG_TOML, content)
+        res["updated"] = True
+    except Exception as e:
+        res["error"] = str(e)
+        return res
+    try:
+        res["chats"] = sync_threads_provider(pid, model)
+    except Exception as e:
+        res["error"] = str(e)
+    return res
+
+
+def save_provider_model(pid, model, models=None):
+    pid = str(pid or "").strip()
+    provs = load_providers()
+    target = provider_by_id(provs, pid)
+    if not target:
+        raise RuntimeError("Provider not found")
+    model = valid_model_id(model)
+    if not model:
+        raise RuntimeError("Invalid model ID — use letters, numbers, dots, dashes or slashes without spaces")
+    extra = []
+    if isinstance(models, list):
+        for m in models:
+            vm = valid_model_id(m)
+            if vm and vm not in extra:
+                extra.append(vm)
+    store = load_model_store()
+    ent = (store.get("providers") or {}).get(pid) or {}
+    all_models = []
+    for m in list(ent.get("models") or []) + [ent.get("model")] + extra + [model] + provider_model_choices(pid, store):
+        vm = valid_model_id(m)
+        if vm and vm not in all_models:
+            all_models.append(vm)
+    if model in all_models:
+        all_models.remove(model)
+    all_models.insert(0, model)
+    store.setdefault("providers", {})[pid] = {"model": model, "models": all_models}
+    save_model_store(store)
+    # Mirror selected model into providers.json (preset + custom record)
+    provs2 = load_providers()
+    for p in provs2:
+        if p.get("id") == pid:
+            p["model"] = model
+    saved = save_providers(provs2)
+    target = provider_by_id(saved, pid) or target
+    applied = {
+        "abdoConfig": False, "abdoRuntime": False, "exoConfig": False,
+        "exoRuntime": False, "codex": False, "chats": None,
+    }
+    isolated = os.environ.get("AMKH_ISOLATED") == "1"
+    if not isolated:
+        usable = [p for p in saved if p.get("key") and p.get("baseUrl")]
+        if usable:
+            try:
+                cur_def = ""
+                if ABDO_CONFIG.exists():
+                    try:
+                        cur_def = str(json.loads(ABDO_CONFIG.read_text(encoding="utf-8-sig")).get("defaultMode") or "")
+                    except Exception:
+                        cur_def = ""
+                if not any(p["id"] == cur_def for p in usable):
+                    cur_def = usable[0]["id"]
+                write_abdo_config(saved, cur_def)
+                modes_now = json.loads(ABDO_CONFIG.read_text(encoding="utf-8-sig")).get("modes", [])
+                applied["abdoConfig"] = any(
+                    m.get("name") == pid and m.get("model") == model for m in modes_now
+                )
+            except Exception:
+                pass
+            if abdo_health() and target.get("key"):
+                try:
+                    abdo_upsert_provider(target)
+                    applied["abdoRuntime"] = True
+                except Exception:
+                    pass
+        try:
+            exo_mode = ""
+            if exo_health():
+                st = exo_state()
+                exo_mode = str((st or {}).get("default_provider") or "")
+            if not exo_mode and EXO_CONFIG.exists():
+                exo_mode = str(load_exo_config().get("default_provider") or "")
+            if not any(p["id"] == exo_mode for p in usable):
+                exo_mode = usable[0]["id"] if usable else ""
+            if usable and (exo_health() or EXO_CONFIG.exists()):
+                cfg = prepare_exo_config(saved, exo_mode)
+                pcfg = (cfg.get("providers") or {}).get(pid) or {}
+                applied["exoConfig"] = bool(
+                    str(pcfg.get("default_model") or "") == model
+                    and (pcfg.get("extra_headers") or {}) == provider_headers(pid)
+                )
+        except Exception:
+            pass
+        if exo_health() and target.get("key"):
+            try:
+                exo_upsert_provider(target)
+                applied["exoRuntime"] = True
+            except Exception:
+                pass
+    cres = apply_model_to_codex_if_active(pid, model)
+    applied["codex"] = bool(cres.get("updated"))
+    applied["chats"] = cres.get("chats")
+    if cres.get("error"):
+        applied["codexError"] = cres.get("error")
+    return {
+        "id": pid, "mode": pid, "model": model, "models": provider_model_choices(pid),
+        "storedModels": all_models, "applied": applied,
+    }
 
 
 def get_status():
@@ -1816,10 +2132,17 @@ def get_status():
     desktop_exe = detect_desktop()
     cli_exe = detect_cli()
     node = find_node()
-    dcfg = load_desktop_config()
-    active_mode, desktop_active, active_base = infer_active_proxy()
-    proxy_active = "exo" if (active_base.startswith(EXO_BASE_HOST) or "/exo/" in active_base) else "abdo"
+    try:
+        dcfg = load_desktop_config()
+    except Exception:
+        dcfg = {}
+    desktop_active = dcfg.get("model_provider")
+    active_block = (dcfg.get("model_providers") or {}).get(desktop_active) or {}
+    active_base = str(active_block.get("base_url") or "")
+    desktop_model = dcfg.get("model")
+    desktop_effort = dcfg.get("model_reasoning_effort")
     desktop_provider = provider_by_id(provs, desktop_active)
+    prov_ids = {p["id"] for p in provs}
 
     abdo_h = abdo_health()
     exo_h = exo_health()
@@ -1827,31 +2150,109 @@ def get_status():
     exo_cfg = load_exo_config()
     abdo_running = abdo_h is not None
     exo_running = exo_h is not None
-    abdo_mode = abdo_h.get("mode") if abdo_running else (json.loads(ABDO_CONFIG.read_text(encoding="utf-8")).get("defaultMode") if ABDO_CONFIG.exists() else None)
-    if abdo_mode not in {p["id"] for p in provs}:
+    abdo_mode = (abdo_h.get("mode") if abdo_running else None) or (
+        json.loads(ABDO_CONFIG.read_text(encoding="utf-8-sig")).get("defaultMode") if ABDO_CONFIG.exists() else None
+    )
+    if abdo_mode not in prov_ids:
         abdo_mode = abdo_mode or None
     exo_settings = (exo_st or {}).get("settings") or {}
     exo_mode = (exo_st.get("default_provider") if exo_st else None) or exo_cfg.get("default_provider")
-    if exo_mode not in {p["id"] for p in provs}:
+    if exo_mode not in prov_ids:
         exo_mode = exo_mode or None
     exo_auto_failover = exo_settings.get("auto_failover", exo_cfg.get("auto_failover"))
     exo_queue = exo_settings.get("failover_queue", exo_cfg.get("failover_queue") or [])
 
-    proxy_mode = abdo_mode if proxy_active == "abdo" else exo_mode
-    expected_base = proxy_url_for(proxy_active, desktop_provider["id"]) if desktop_provider else ""
-    base_matches = bool(active_base) and active_base.rstrip("/") == expected_base.rstrip("/")
-    active_block = (dcfg.get("model_providers") or {}).get(desktop_active) or {}
+    base_kind, path_mode = classify_proxy_base(active_base)
+    desktop_proxy = base_kind if base_kind in ("abdo", "exo") else None
+    active_proxy_mode = abdo_mode if desktop_proxy == "abdo" else (exo_mode if desktop_proxy == "exo" else None)
+    expected_base = proxy_url_for(desktop_proxy, desktop_active) if (desktop_proxy and desktop_active) else ""
     env_matches = str(active_block.get("env_key") or "") == "OPENAI_API_KEY"
-    mode_matches = bool(desktop_provider and desktop_provider["id"] == proxy_mode)
-    synced = bool(mode_matches and base_matches and env_matches)
-    if proxy_active == "exo" and exo_running and exo_auto_failover is not False:
-        synced = False
+    mode_matches = bool(desktop_proxy and desktop_provider and desktop_provider["id"] == active_proxy_mode)
+    direct_provider = None
+    sync_state = "direct_unknown"
+    sync_level = "info"
+    sync_message = ""
+    synced = False
+
+    if desktop_proxy == "abdo":
+        if not abdo_running:
+            sync_state, sync_level, sync_message = (
+                "proxy_stopped", "warn",
+                "Codex is configured for Abdo Proxy but the engine is stopped — switch to start it",
+            )
+        elif not mode_matches or (path_mode and desktop_active and path_mode != desktop_active):
+            sync_state, sync_level, sync_message = (
+                "mode_mismatch", "warn",
+                f"Abdo Proxy mode ({abdo_mode}) does not match Codex provider ({desktop_active or 'none'})",
+            )
+        elif not proxy_base_ok("abdo", desktop_active or "", active_base):
+            sync_state, sync_level, sync_message = (
+                "base_mismatch", "warn", "The Abdo Proxy URL in Codex does not match the expected URL",
+            )
+        elif not env_matches:
+            sync_state, sync_level, sync_message = (
+                "env_mismatch", "warn", "OPENAI_API_KEY is not set as the env key for the proxy provider",
+            )
+        else:
+            sync_state, sync_level, sync_message = "proxy", "ok", "Connected through Abdo Proxy — in sync"
+            synced = True
+    elif desktop_proxy == "exo":
+        if not exo_running:
+            sync_state, sync_level, sync_message = (
+                "proxy_stopped", "warn",
+                "Codex is configured for Exo Switch but the engine is stopped — switch to start it",
+            )
+        elif not mode_matches or (path_mode and desktop_active and path_mode != desktop_active):
+            sync_state, sync_level, sync_message = (
+                "mode_mismatch", "warn",
+                f"Exo Switch mode ({exo_mode}) does not match Codex provider ({desktop_active or 'none'})",
+            )
+        elif not proxy_base_ok("exo", desktop_active or "", active_base):
+            sync_state, sync_level, sync_message = (
+                "base_mismatch", "warn", "The Exo Switch URL in Codex does not match the expected URL",
+            )
+        elif not env_matches:
+            sync_state, sync_level, sync_message = (
+                "env_mismatch", "warn", "OPENAI_API_KEY is not set as the env key for the proxy provider",
+            )
+        elif exo_auto_failover is not False or exo_queue:
+            sync_state, sync_level, sync_message = (
+                "failover", "warn", "Failover is enabled in Exo Switch — it must stay disabled",
+            )
+        else:
+            sync_state, sync_level, sync_message = (
+                "proxy", "ok", "Connected through Exo Switch (no failover) — in sync",
+            )
+            synced = True
+    elif base_kind == "direct":
+        cand = desktop_provider
+        if cand and normalize_cmp_url(active_base) == normalize_cmp_url(cand.get("baseUrl") or ""):
+            direct_provider = cand
+            sync_state, sync_level = "direct", "ok"
+            sync_message = f"Direct connection to {cand['label']} (no proxy) — configuration is valid"
+            synced = True
+        else:
+            sync_state, sync_level = "direct_unknown", "info"
+            sync_message = f"Direct connection to an unmanaged provider ({desktop_active or 'none'}) — no action needed"
+    elif base_kind == "unknown" and not desktop_active:
+        sync_state, sync_level = "direct_unknown", "info"
+        sync_message = "No active provider was found in Codex configuration"
+    else:
+        sync_state, sync_level, sync_message = (
+            "base_mismatch", "warn", "The Codex connection URL is unknown or does not match",
+        )
 
     state = read_state()
+    if state.get("lastProxy") not in PROXY_META:
+        try:
+            st2 = dict(state)
+            st2["lastProxy"] = desktop_proxy or "abdo"
+            write_state(st2)
+        except Exception:
+            pass
     target = state.get("selectedTarget") or ("desktop" if desktop_exe else "terminal")
     if target not in ("desktop", "terminal"):
         target = "desktop"
-    procs = None
     desktop_running = desktop_running_fast()
     cli_running = False
     try:
@@ -1860,20 +2261,35 @@ def get_status():
     except Exception:
         pass
 
+    running_proxy = "abdo" if (abdo_running and not exo_running) else ("exo" if (exo_running and not abdo_running) else None)
+    last_proxy = state.get("lastProxy") if state.get("lastProxy") in PROXY_META else None
+    proxy_default = desktop_proxy or running_proxy or last_proxy or "abdo"
+
     pub = []
     for p in provs:
         pp = public_provider(p)
-        pp["activeAbdo"] = (p["id"] == abdo_mode)
-        pp["activeExo"] = (p["id"] == exo_mode)
-        pp["activeDesktop"] = (p["id"] == desktop_active)
-        pp["isActive"] = bool(
-            desktop_provider and desktop_provider["id"] == p["id"]
-            and p["id"] == proxy_mode and base_matches
-        )
+        pp["activeAbdo"] = bool(abdo_running and p["id"] == abdo_mode)
+        pp["activeExo"] = bool(exo_running and p["id"] == exo_mode)
+        pp["activeDesktop"] = bool(desktop_active and p["id"] == desktop_active)
+        if sync_state == "proxy":
+            pp["isActive"] = bool(p["id"] == desktop_active and p["id"] == active_proxy_mode)
+            pp["activeProxy"] = desktop_proxy if pp["isActive"] else None
+        elif sync_state == "direct" and direct_provider is not None:
+            pp["isActive"] = bool(p["id"] == direct_provider["id"])
+            pp["activeProxy"] = "direct" if pp["isActive"] else None
+        else:
+            pp["isActive"] = False
+            pp["activeProxy"] = None
         pub.append(pp)
     pub.append(add_card_entry())
-    chat_sync = get_chat_sync_status(desktop_active, dcfg.get("model")) if desktop_active else {"total": 0, "mismatch": 0, "available": False}
+    chat_sync = get_chat_sync_status(desktop_active, desktop_model) if desktop_active else {"total": 0, "mismatch": 0, "available": False}
 
+    active_label = proxy_label(desktop_proxy) if desktop_proxy else (
+        "Direct connection" if base_kind == "direct" else "No proxy"
+    )
+    exo_upstream = None
+    if exo_running and exo_st:
+        exo_upstream = (exo_provider_entry(exo_st, exo_mode) or {}).get("base_url")
     return {
         "ok": True,
         "time": now_local(),
@@ -1883,29 +2299,38 @@ def get_status():
             "activeProvider": desktop_active,
             "activeMode": desktop_active,
             "baseUrl": active_base,
-            "model": dcfg.get("model"),
-            "effort": dcfg.get("model_reasoning_effort"),
+            "model": desktop_model,
+            "effort": desktop_effort,
             "chatsTotal": chat_sync.get("total", 0),
             "chatsOutOfSync": chat_sync.get("mismatch", 0),
+            "direct": base_kind == "direct",
+            "proxy": desktop_proxy,
+            "directProvider": direct_provider["id"] if direct_provider else None,
+            "providerLabel": (direct_provider or {}).get("label") if direct_provider else None,
         },
         "proxy": {
-            "active": proxy_active,
-            "activeLabel": proxy_label(proxy_active),
+            "active": desktop_proxy,
+            "default": proxy_default,
+            "activeLabel": active_label,
+            "running": abdo_running or exo_running,
+            "exclusive": not (abdo_running and exo_running),
             "meta": PROXY_META,
             "abdo": {
                 "running": abdo_running, "mode": abdo_mode,
                 "version": abdo_h.get("version") if abdo_running else None,
                 "upstream": abdo_h.get("upstream") if abdo_running else None,
                 "nodeAvailable": bool(node), "dashboardRunning": abdo_dashboard_health(),
+                "configDefaultMode": (json.loads(ABDO_CONFIG.read_text(encoding="utf-8-sig")).get("defaultMode") if ABDO_CONFIG.exists() else None),
             },
             "exo": {
                 "running": exo_running, "mode": exo_mode,
                 "version": exo_h.get("version") if exo_running else None,
-                "upstream": (exo_provider_entry(exo_st, exo_mode) or {}).get("base_url") if exo_running and exo_st else None,
+                "upstream": exo_upstream,
                 "enabled": (exo_st or {}).get("enabled"),
                 "autoFailover": exo_auto_failover,
                 "failoverQueue": exo_queue,
                 "installed": EXO_EXE.exists(),
+                "configDefaultProvider": exo_cfg.get("default_provider"),
             },
         },
         "target": {
@@ -1920,6 +2345,22 @@ def get_status():
             },
         },
         "synced": synced,
+        "syncState": sync_state,
+        "syncMessage": sync_message,
+        "sync": {
+            "state": sync_state,
+            "level": sync_level,
+            "message": sync_message,
+            "ok": synced,
+            "proxy": desktop_proxy,
+            "direct": base_kind == "direct",
+            "recognizedDirect": bool(direct_provider),
+            "directProvider": direct_provider["id"] if direct_provider else None,
+            "activeMode": active_proxy_mode,
+            "expectedBase": expected_base,
+            "base": active_base,
+            "envMatches": env_matches,
+        },
         "envMatches": env_matches,
         "guard": {"running": guard_health(), "port": GUARD_PORT},
         "providers": pub,
@@ -1940,6 +2381,8 @@ def get_providers_full():
         },
         "configPath": str(CONFIG_TOML),
         "envReady": bool(user_env_get("OPENAI_API_KEY")),
+        "defaultModel": DEFAULT_MODEL,
+        "agentrouterPresets": AGENTROUTER_PRESETS,
     }
 
 
@@ -2256,7 +2699,7 @@ def perform_switch(job: Job, proxy: str, mode: str, target: str):
 # HTTP API
 # ---------------------------------------------------------------------------
 class Handler(BaseHTTPRequestHandler):
-    server_version = "AmKhCodexSwitcher/1.2"
+    server_version = "AmKhCodexSwitcher/" + APP_VERSION
 
     def log_message(self, fmt, *args):
         pass
@@ -2313,6 +2756,32 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/providers":
                 self._json(200, get_providers_full())
+                return
+            if path == "/api/models":
+                qs = parse_qs(urlparse(self.path).query)
+                want = str((qs.get("mode") or qs.get("id") or [""])[0]).strip()
+                store = load_model_store()
+                provs = load_providers()
+                if want:
+                    provs = [p for p in provs if p["id"] == want]
+                    if not provs:
+                        self._json(404, {"ok": False, "error": "Provider not found"})
+                        return
+                out = {}
+                for p in provs:
+                    ent = (store.get("providers") or {}).get(p["id"]) or {}
+                    out[p["id"]] = {
+                        "model": p.get("model") or DEFAULT_MODEL,
+                        "models": provider_model_choices(p["id"]),
+                        "storedModels": ent.get("models") or [],
+                        "presets": list(AGENTROUTER_PRESETS) if p["id"] == "agentrouter" else [],
+                        "defaultModel": DEFAULT_MODEL,
+                        "invite": p.get("invite") or "",
+                    }
+                self._json(200, {
+                    "ok": True, "mode": want or None, "providers": out,
+                    "defaultModel": DEFAULT_MODEL, "agentrouterPresets": AGENTROUTER_PRESETS,
+                })
                 return
             if path == "/api/custom":
                 self._json(200, {"ok": True, "providers": [custom_provider_public(p, include_key=True) for p in custom_providers_list()]})
@@ -2390,6 +2859,17 @@ class Handler(BaseHTTPRequestHandler):
                         "model": body.get("model"),
                     })
                     self._json(200, {"ok": True, "provider": custom_provider_public(saved, include_key=True)})
+                except Exception as e:
+                    self._json(400, {"ok": False, "error": str(e)})
+                return
+            if path == "/api/models":
+                pid = str(body.get("mode") or body.get("id") or body.get("provider") or "").strip()
+                try:
+                    res = save_provider_model(
+                        pid, body.get("model"),
+                        body.get("models") if isinstance(body.get("models"), list) else None,
+                    )
+                    self._json(200, {"ok": True, **res})
                 except Exception as e:
                     self._json(400, {"ok": False, "error": str(e)})
                 return
